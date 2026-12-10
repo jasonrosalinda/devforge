@@ -58,13 +58,13 @@ export const pages: Page[] = [
         keywords: ["incident", "rca", "root cause", "investigate", "source", "code", "claude", "azure", "outage"]
     },
     {
-        title: "Service KPI",
+        title: "Service Scorecard",
         url: "#",
         icon: ClipboardList,
         component: ServiceKpiPage,
-        description: "One month's CPU, memory, DB, 5xx, uptime and cloud cost per app, ready to copy into the KPI report",
+        description: "CPU, memory, DB, 5xx, uptime, page load and cloud cost per app over a date range, ready to copy into the Service KPI report",
         group: "Monitoring",
-        keywords: ["kpi", "monthly", "report", "cpu", "memory", "cost", "uptime", "5xx", "excel"]
+        keywords: ["scorecard", "kpi", "monthly", "report", "cpu", "memory", "cost", "uptime", "5xx", "excel"]
     },
     {
         title: "Config Diff",

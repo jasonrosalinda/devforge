@@ -1,4 +1,4 @@
-/** One row of the Service KPI table: an app's web site, or its API. */
+/** One row of the Service Scorecard table: an app's web site, or its API. */
 export interface ServiceKpiTarget {
     appName: string;
     site: 'web' | 'api';

@@ -1,5 +1,6 @@
 import type { AzureAppEntry } from "@/types/settings.types"
 import type { CostLine, KpiCell, ResourceGroupCost, ServiceKpiCost, ServiceKpiTarget, ServiceKpiTargetResult, ServiceKpiWindow } from "@shared/types/serviceKpi.types"
+import type { GaReportResult } from "@shared/types/googleAnalytics.types"
 
 /** Singapore time, which the KPI report is always read in (no daylight saving). */
 const SGT_OFFSET_MS = 8 * 3_600_000
@@ -24,25 +25,51 @@ export function previousMonthSgt(now: Date = new Date()): KpiMonth {
     return month === 0 ? { year: year - 1, month: 11 } : { year, month: month - 1 }
 }
 
-/** The metric window (SGT calendar month) and the cost window (UTC calendar month). */
-export function kpiWindow({ year, month }: KpiMonth): ServiceKpiWindow {
+/** Inclusive SGT days as `YYYY-MM-DD`, the value a date input gives. */
+export interface KpiRange {
+    from: string
+    to: string
+}
+
+const DAY_MS = 86_400_000
+
+/** Today's date in SGT, as `YYYY-MM-DD`. */
+export function todaySgt(now: Date = new Date()): string {
+    return new Date(now.getTime() + SGT_OFFSET_MS).toISOString().slice(0, 10)
+}
+
+/** The first to the last day of a month. */
+export function monthRange({ year, month }: KpiMonth): KpiRange {
+    const day = (d: number) => new Date(Date.UTC(year, month, d)).toISOString().slice(0, 10)
+    return { from: day(1), to: day(new Date(Date.UTC(year, month + 1, 0)).getUTCDate()) }
+}
+
+/** Both dates set and in order. */
+export function isValidRange({ from, to }: KpiRange): boolean {
+    return Boolean(from && to) && from <= to
+}
+
+/** The metric window (SGT days) and the cost window (the same days in UTC). */
+export function kpiWindow({ from, to }: KpiRange): ServiceKpiWindow {
+    const start = Date.parse(from)
+    const end = Date.parse(to) + DAY_MS
     return {
-        startIso: new Date(Date.UTC(year, month, 1) - SGT_OFFSET_MS).toISOString(),
-        endIso: new Date(Date.UTC(year, month + 1, 1) - SGT_OFFSET_MS).toISOString(),
-        costFrom: new Date(Date.UTC(year, month, 1)).toISOString(),
-        costTo: new Date(Date.UTC(year, month + 1, 1) - 1000).toISOString(),
+        startIso: new Date(start - SGT_OFFSET_MS).toISOString(),
+        endIso: new Date(end - SGT_OFFSET_MS).toISOString(),
+        costFrom: new Date(start).toISOString(),
+        costTo: new Date(end - 1000).toISOString(),
     }
 }
 
-/** "01 Mar 2024 12:00:00 AM to 31 Mar 2024 11:59:59 PM (UTC+08)", the wording the runbook asks for. */
-export function formatWindowLabel({ year, month }: KpiMonth): string {
-    const lastDay = new Date(Date.UTC(year, month + 1, 0)).getUTCDate()
-    const mon = MONTHS[month]
-    return `01 ${mon} ${year} 12:00:00 AM to ${String(lastDay).padStart(2, "0")} ${mon} ${year} 11:59:59 PM (UTC+08)`
+/** `2024-03-01` → "01 Mar 2024". */
+function dayLabel(iso: string): string {
+    const [y, m, d] = iso.split("-")
+    return `${d} ${MONTHS[Number(m) - 1]} ${y}`
 }
 
-export function monthLabel({ year, month }: KpiMonth): string {
-    return `${MONTHS[month]} ${year}`
+/** "01 Mar 2024 12:00:00 AM to 31 Mar 2024 11:59:59 PM (UTC+08)", the wording the runbook asks for. */
+export function formatWindowLabel({ from, to }: KpiRange): string {
+    return `${dayLabel(from)} 12:00:00 AM to ${dayLabel(to)} 11:59:59 PM (UTC+08)`
 }
 
 /** A value to show or copy: `dp` places, "-" when there is none. */
@@ -116,6 +143,7 @@ export interface KpiRowValues {
     db?: KpiCell | undefined
     errors5xx?: KpiCell | undefined
     uptime?: KpiCell | undefined
+    pageLoad?: KpiCell | undefined
     cost?: KpiCell | undefined
 }
 
@@ -126,6 +154,8 @@ export const KPI_COLUMNS = [
     { id: "db", title: "DB CPU % (avg)", dp: 2, missing: "No database in Settings for this app" },
     { id: "errors5xx", title: "5xx errors", dp: 0, missing: "No App Insights resource for this site" },
     { id: "uptime", title: "Uptime %", dp: 1, missing: "No UptimeRobot monitor in Settings for this app" },
+    // Where the Service KPI report template has it: after Uptime %, in whole ms.
+    { id: "pageLoad", title: "Avg page load (ms)", dp: 0, missing: "No Google Analytics property in Settings for this app" },
     { id: "cost", title: "RG cost (USD)", dp: 2, missing: "No cost data" },
 ] as const
 
@@ -171,12 +201,21 @@ export function combineGroups(groups: ResourceGroupCost[], selected: Set<string>
     return { total, services: [...services].map(([name, cost]) => ({ name, cost })).sort((a, b) => b.cost - a.cost) }
 }
 
-/** Merges the IPC result, uptime and cost into what each row shows. */
+/** A month's GA report as the KPI cell: average page load in ms (Σ metric ÷ its event count). */
+export function pageLoadCell(res: GaReportResult): KpiCell {
+    if (!res.ok) return { value: null, error: res.error }
+    if (!res.report.hasLoad) return { value: null, note: "No page-load metric set for this app in Settings" }
+    const avg = res.report.totals.avgMs
+    return avg == null ? { value: null, note: "Google Analytics has no page-load samples for this month" } : { value: avg }
+}
+
+/** Merges the IPC result, uptime, page load and cost into what each row shows. */
 export function assembleRowValues(
     rows: KpiRowSpec[],
     targets: Record<string, ServiceKpiTargetResult>,
     uptime: Record<string, KpiCell>,
     costCells: Record<string, KpiCell>,
+    pageLoad: Record<string, KpiCell> = {},
 ): Record<string, KpiRowValues> {
     const out: Record<string, KpiRowValues> = {}
     for (const r of rows) {
@@ -188,6 +227,7 @@ export function assembleRowValues(
             db: t?.db ?? undefined,
             errors5xx: t?.errors5xx ?? undefined,
             uptime: uptime[r.key],
+            pageLoad: pageLoad[r.key],
             cost: costCells[r.key],
         }
     }

@@ -819,6 +819,36 @@ describe('GitHub URL repositories', () => {
         expect(filesAtRun).toContain('release.txt');
         expect(runClaudeCli.mock.calls[0][0].promptBody).not.toContain('Files on disk are the checked-out branch');
     });
+
+    it('run hands the page\'s Google Analytics report to the Azure report re-checked, and nothing when none was sent', async () => {
+        const handlers = {};
+        require.cache[require.resolve('electron')] = {
+            exports: { ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } }, dialog: {}, shell: { openExternal: vi.fn() } },
+        };
+        const generate = vi.fn(() => '## Report');
+        require('./app-investigation.cjs')(null, {
+            runClaudeCli: vi.fn(async () => ({ text: '## Summary\nok', meta: {} })), repoCacheDir: cacheDir, loadReleases: async () => null,
+            incidentReport: { _collectIncident: async () => ({ data: {} }), _generateMarkdown: generate },
+        });
+        const endMs = Date.now() + 60000;
+        const t0 = endMs - 3600000;
+        const base = {
+            query: 'MEDU slow pages at 2pm', config: { subscriptionId: 'sub', apps: APPS },
+            interpretation: { appKey: 'prdmeduapp', startMs: t0, endMs, category: 'latency', question: 'q?' },
+            repoPath: 'https://github.com/acme/medu',
+        };
+        const gaReport = {
+            propertyId: '123', timeZone: 'Asia/Singapore', startMs: t0, endMs, dataGrainMinutes: 1, hasLoad: true,
+            series: [{ atMs: t0, views: 5, loadSum: 7500, loadCount: 5 }, { atMs: 'bad' }], pages: [], pagesDates: { start: '', end: '' },
+        };
+        const sender = { isDestroyed: () => false, send: vi.fn() };
+        await handlers['app-investigation:run']({ sender }, { ...base, gaReport });
+        const sent = generate.mock.calls[0][0].gaReport;
+        expect(sent.series).toEqual([{ atMs: t0, views: 5, loadSum: 7500, loadCount: 5 }]);
+        expect(sent.summary).toBeDefined();
+        await handlers['app-investigation:run']({ sender }, base);
+        expect(generate.mock.calls[1][0].gaReport).toBeUndefined();
+    });
 });
 
 describe('code map', () => {

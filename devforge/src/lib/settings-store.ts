@@ -22,6 +22,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     enabled: false,
     apps: [],
   },
+  google: {
+    serviceAccounts: [],
+  },
 };
 
 async function deriveKey(): Promise<CryptoKey> {
@@ -69,6 +72,7 @@ export async function loadSettings(): Promise<AppSettings> {
       apiKeys: { ...DEFAULT_SETTINGS.apiKeys, ...parsed.apiKeys },
       atlassian: { ...DEFAULT_SETTINGS.atlassian, ...parsed.atlassian },
       backgroundMonitor: { ...DEFAULT_SETTINGS.backgroundMonitor, ...parsed.backgroundMonitor },
+      google: { ...DEFAULT_SETTINGS.google, ...parsed.google },
     };
   } catch {
     return DEFAULT_SETTINGS;

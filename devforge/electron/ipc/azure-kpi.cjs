@@ -1,4 +1,4 @@
-// Service KPI: one calendar month's figures per configured app, the ones the monthly
+// Service Scorecard: one date range's figures per configured app, the ones the monthly
 // Service KPI report asks for. CPU / memory / DB are the mean of daily averages, 5xx is
 // the App Insights total (same 5xx rule as the Health Check card), cost comes from
 // Cost Management grouped by resource group and service. Every figure fails on its own:
@@ -18,7 +18,7 @@ const { sharedCredential } = require('./azure-credential.cjs');
 const { withoutLoadTest } = require('./ai-query.cjs');
 
 const COST_API = '2023-03-01';
-// shortcut: stops after this many Cost Management pages; one month of one subscription grouped by RG x service fits easily, raise it if the total ever reads short.
+// shortcut: stops after this many Cost Management pages; one subscription grouped by RG x service fits easily for any range (rows don't grow with months), raise it if the total ever reads short.
 const MAX_COST_PAGES = 10;
 
 function mean(values) {
@@ -32,7 +32,7 @@ function errMessage(err) {
 
 /** A value, or "No data" when Azure returned none for the month. */
 function cellOf(value) {
-  return value == null ? { value: null, note: 'No data in this month' } : { value };
+  return value == null ? { value: null, note: 'No data in this range' } : { value };
 }
 
 /** Runs one figure; a throw becomes that cell's error instead of failing the row. */
@@ -149,20 +149,42 @@ function aggregateCost(columns, rows) {
 }
 
 const RETRY_HEADERS = [
-  'x-ms-ratelimit-microsoft.costmanagement-entity-retry-after',
   'x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after',
+  'x-ms-ratelimit-microsoft.costmanagement-entity-retry-after',
+  'x-ms-ratelimit-microsoft.costmanagement-tenant-retry-after',
+  // The one usually hit: a per-client-type request count (~a minute to clear), not the query units.
+  'x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after',
   'retry-after',
 ];
-const MAX_RETRY_WAIT_S = 15;
+// Total time to sit out 429s before giving up; covers one client-type wait.
+const MAX_RETRY_WAIT_S = 65;
+const MAX_RETRIES = 2;
 
-/** Cost Management throttles hard (a few queries a minute): on 429 wait as told (capped) and try once more. */
+/** Seconds a 429 says to wait: the longest of the limits it names, since every one must clear. */
+function retryAfterS(res) {
+  const told = RETRY_HEADERS.map((h) => Number.parseFloat(res.headers?.get?.(h) ?? '')).filter(Number.isFinite);
+  return told.length ? Math.max(...told) : 5;
+}
+
+/**
+ * Cost Management throttles by request count per client type and by query units.
+ * On 429 wait as told and retry; once the waits would pass the cap it fails at once so the page isn't stuck.
+ */
 async function postCost(url, init) {
-  const res = await fetch(url, init);
-  if (res.status !== 429) return res;
-  const told = RETRY_HEADERS.map((h) => Number.parseFloat(res.headers?.get?.(h) ?? '')).find((n) => Number.isFinite(n));
-  const waitS = Math.min(told ?? 5, MAX_RETRY_WAIT_S);
-  await new Promise((r) => setTimeout(r, waitS * 1000));
-  return fetch(url, init);
+  let res = await fetch(url, init);
+  let waited = 0;
+  for (let i = 0; i < MAX_RETRIES && res.status === 429; i++) {
+    const waitS = retryAfterS(res);
+    if (waited + waitS > MAX_RETRY_WAIT_S) break;
+    waited += waitS;
+    await new Promise((r) => setTimeout(r, waitS * 1000));
+    res = await fetch(url, init);
+  }
+  return res;
+}
+
+function waitText(seconds) {
+  return seconds >= 90 ? `about ${Math.ceil(seconds / 60)} minutes` : 'a minute';
 }
 
 async function fetchCost(token, subscriptionId, window) {
@@ -179,7 +201,8 @@ async function fetchCost(token, subscriptionId, window) {
       ],
     },
   });
-  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  // Without a ClientType, requests share one tenant-wide "DefaultQuota" pool that other tools keep empty.
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ClientType: 'devforge-service-scorecard' };
   let url = `https://management.azure.com/subscriptions/${subscriptionId}/providers/Microsoft.CostManagement/query?api-version=${COST_API}`;
   let columns = null;
   const rows = [];
@@ -188,7 +211,9 @@ async function fetchCost(token, subscriptionId, window) {
     if (res.status === 401 || res.status === 403) {
       throw new Error('No access to Cost Management. Ask for the Cost Management Reader role on this subscription.');
     }
-    if (res.status === 429) throw new Error('Cost Management is limiting requests. Wait a minute, then Fetch again.');
+    if (res.status === 429) {
+      throw new Error(`Cost Management is limiting requests. Wait ${waitText(retryAfterS(res))}, then Fetch again.`);
+    }
     if (!res.ok) {
       const txt = await res.text().catch(() => '');
       throw new Error(`Cost Management ${res.status}: ${txt}`.slice(0, 300));
@@ -199,6 +224,20 @@ async function fetchCost(token, subscriptionId, window) {
     url = data.properties?.nextLink || null;
   }
   return aggregateCost(columns || [], rows);
+}
+
+// Cost moves slowly, and every query spends throttle quota, so "Fetch again" reuses a recent result.
+const COST_TTL_MS = 60 * 60_000;
+const costCache = new Map();
+
+async function cachedCost(token, subscriptionId, window) {
+  const key = `${subscriptionId}|${window.costFrom}|${window.costTo}`;
+  const hit = costCache.get(key);
+  if (hit && Date.now() - hit.at < COST_TTL_MS) return hit.cost;
+  const cost = await fetchCost(token, subscriptionId, window);
+  if (costCache.size >= 50) costCache.clear(); // a few ranges a session; keeps it bounded
+  costCache.set(key, { at: Date.now(), cost });
+  return cost;
 }
 
 /** The whole request: every target in parallel, plus the cost query. */
@@ -220,7 +259,7 @@ async function fetchServiceKpi({ client, cred }, { config, window, targets }) {
       }
       return [key, await fetchTarget(ctx, app, t.site)];
     })),
-    fetchCost(token, config.subscriptionId, window).catch((err) => ({ ok: false, error: errMessage(err) })),
+    cachedCost(token, config.subscriptionId, window).catch((err) => ({ ok: false, error: errMessage(err) })),
   ]);
   return { targets: Object.fromEntries(entries), cost };
 }
@@ -254,3 +293,4 @@ handler._countFiveXx = countFiveXx;
 handler._aggregateCost = aggregateCost;
 handler._fetchCost = fetchCost;
 handler._fetchServiceKpi = fetchServiceKpi;
+handler._costCache = costCache;

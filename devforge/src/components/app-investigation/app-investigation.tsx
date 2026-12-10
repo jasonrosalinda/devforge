@@ -23,6 +23,8 @@ import { downtimePeriod, formatSgt, formatSgtRange } from '@/components/azure/rc
 import { useUptimeRobotMonitor } from '@/hooks/useUptimeRobotMonitor';
 import { onInvestigationRequest } from '@/lib/investigation-request';
 import useInvestigationTelemetry, { investigationEpisodes } from '@/hooks/useInvestigationTelemetry';
+import { useGoogleAnalytics } from '@/hooks/useGoogleAnalytics';
+import { gaTarget } from '@/lib/google-analytics';
 import { EVIDENCE_HEADING, numberEvidence, withEvidenceImages } from '@/lib/evidence-markers';
 import { loadHtml2Canvas } from '@/hooks/useCopyElementAsImage';
 import { InvestigationCharts } from './investigation-charts';
@@ -166,6 +168,12 @@ export default function AppInvestigation() {
     const urReady = !!(settings.apiKeys.uptimeRobotApiKey && app?.uptimeRobotMonitorIds?.length) && !urLoading && !urError;
     // App Health Check's own data for the window, at 1-minute buckets: the charts under Evidences.
     const telemetry = useInvestigationTelemetry(i ? app?.name : undefined, settings.azure, i ? { startMs: i.startMs, endMs: i.endMs } : null);
+    // Real-user page load and views from GA4, once there is a window to investigate.
+    const gaTargetForApp = useMemo(() => gaTarget(app, settings.google), [app, settings.google]);
+    const ga = useGoogleAnalytics(gaTargetForApp, rcaWindow.startMs, rcaWindow.endMs, !!i);
+    // Read after Run's wait for the charts, which usually outlasts the GA fetch.
+    const gaRef = useRef(ga);
+    gaRef.current = ga;
 
     const getPayload = useCallback(() => ({
         subscriptionId: settings.azure.subscriptionId,
@@ -186,7 +194,8 @@ export default function AppInvestigation() {
         endMs: rcaWindow.endMs,
         // An RCA generated before a run builds its own report: give it the episodes the charts show.
         episodes: telemetry.data ? investigationEpisodes(telemetry.data.metrics) : undefined,
-    }), [settings.azure.subscriptionId, app, rcaWindow, telemetry.data]);
+        gaReport: ga.report ?? undefined,
+    }), [settings.azure.subscriptionId, app, rcaWindow, telemetry.data, ga.report]);
     const rca = useRcaReport({ appKey: app?.name ?? '', getPayload, fileSuffix: app?.incidentSuffix });
     // A report only fills blank fields, so the next incident starts on a fresh form once
     // one has been filled. Notes typed before anything filled it are kept.
@@ -241,6 +250,8 @@ export default function AppInvestigation() {
                 earlier: earlierInvestigations(history, i.appKey, i),
                 followUp,
                 episodes: charted ? investigationEpisodes(charted.metrics) : undefined,
+                // undefined (not configured, failed or still loading) makes the report say nothing about GA.
+                gaReport: gaRef.current.report ?? undefined,
             });
         } finally {
             starting.current = false;
@@ -496,6 +507,7 @@ export default function AppInvestigation() {
                                     telemetry={telemetry.data} loading={telemetry.loading} error={telemetry.error}
                                     startMs={i.startMs} endMs={i.endMs} markers={evidence.markers}
                                     hasApi={!!app?.apiName} urMonitors={urMonitors} appKey={app?.name ?? ''} config={settings.azure}
+                                    ga={gaTargetForApp ? ga : null}
                                 />,
                             } : undefined}
                             footer={state.status === 'running'

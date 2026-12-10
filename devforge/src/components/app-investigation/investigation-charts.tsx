@@ -13,6 +13,9 @@ import { ReleaseMarkersContext } from '@/components/azure/releaseMarkers';
 import { fmtDuration } from '@/components/azure/azureAppCard';
 import { SkeletonBlock } from '@/components/azure/loadingSkeleton';
 import { DownstreamFailures } from '@/components/azure/downstreamFailures';
+import { PageLoadPanel } from '@/components/azure/pageLoadSection';
+import { GaPanel } from '@/components/azure/gaSection';
+import type { GaState } from '@/hooks/useGoogleAnalytics';
 
 const SYNC_ID = 'investigation-evidence';
 const GRAIN_LABEL: Record<string, string> = { PT1M: '1-minute', PT5M: '5-minute', PT15M: '15-minute', PT1H: 'hourly', PT6H: '6-hourly' };
@@ -22,7 +25,7 @@ const GRAIN_LABEL: Record<string, string> = { PT1M: '1-minute', PT5M: '5-minute'
  * Incident Timeline, CPU / memory / DB chart and the Frontend and API request charts — on
  * the same data the card fetches, with each numbered Evidences bullet marked at its moment.
  */
-export function InvestigationCharts({ telemetry, loading, error, startMs, endMs, markers, hasApi, urMonitors, appKey, config }: {
+export function InvestigationCharts({ telemetry, loading, error, startMs, endMs, markers, hasApi, urMonitors, appKey, config, ga }: {
   telemetry: InvestigationTelemetry | null;
   loading: boolean;
   error: string | null;
@@ -33,6 +36,8 @@ export function InvestigationCharts({ telemetry, loading, error, startMs, endMs,
   urMonitors: UptimeRobotMonitor[];
   appKey: string;
   config: unknown;
+  /** Google Analytics for the window; null when the app has no GA set up. */
+  ga: GaState | null;
 }) {
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
   if (loading) {
@@ -77,6 +82,7 @@ export function InvestigationCharts({ telemetry, loading, error, startMs, endMs,
   const steps = workerChanges(workers);
   const fePerf = metrics.requestInsights?.performance;
   const apiPerf = metrics.apiRequestInsights?.performance;
+  const pv = metrics.pageViews && !('error' in metrics.pageViews) && metrics.pageViews.views > 0 ? metrics.pageViews : null;
   return (
     <ReleaseMarkersContext.Provider value={{ fe: releases?.fe?.events ?? [], api: releases?.api?.events ?? [], hasApi, evidence: markers }}>
       <section aria-label="Evidence charts" className="my-3 flex flex-col gap-3 rounded-md border border-border p-3 not-prose">
@@ -121,6 +127,22 @@ export function InvestigationCharts({ telemetry, loading, error, startMs, endMs,
             <div className="text-xs font-bold text-muted-foreground">API</div>
             <PerformanceChart perf={apiPerf} fmtMs={fmtDuration} syncId={SYNC_ID} selected={null} drillHint={false} />
             <DownstreamFailures appKey={appKey} site="api" config={config} startIso={new Date(startMs).toISOString()} endIso={new Date(endMs).toISOString()} />
+          </div>
+        )}
+        {pv && (
+          <div data-evidence-chart="Page load (App Insights)">
+            <div className="text-xs font-bold text-muted-foreground">Page load · App Insights</div>
+            <PageLoadPanel pv={pv} syncId={SYNC_ID} />
+          </div>
+        )}
+        {ga && (ga.report || ga.loading || ga.error) && (
+          <div data-evidence-chart="Google Analytics">
+            <div className="text-xs font-bold text-muted-foreground">Google Analytics · real users</div>
+            {ga.report
+              ? <GaPanel report={ga.report} syncId={SYNC_ID} />
+              : ga.loading
+                ? <SkeletonBlock className="w-full rounded-md" style={{ height: 130 }} />
+                : <p className="text-[11px] text-muted-foreground">Google Analytics unavailable: {ga.error}</p>}
           </div>
         )}
       </section>

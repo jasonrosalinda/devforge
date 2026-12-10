@@ -108,7 +108,7 @@ export function CostCard({ cost, loading, defaultGroups }: CostCardProps) {
                 {loading ? (
                     <p className="text-sm text-muted-foreground">Fetching cost…</p>
                 ) : !cost ? (
-                    <p className="text-sm text-muted-foreground">Fetch a month to see its cost.</p>
+                    <p className="text-sm text-muted-foreground">Fetch a date range to see its cost.</p>
                 ) : !cost.ok ? (
                     <p className="text-sm text-destructive">{cost.error}</p>
                 ) : (

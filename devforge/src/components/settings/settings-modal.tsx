@@ -16,6 +16,7 @@ import { DEFAULT_SLO_MS } from '@/types/settings.types';
 import { Eye, EyeOff, Laptop, Moon, Sun } from 'lucide-react';
 import { useTheme } from '@/components/provider/theme-provider';
 import { ReleaseNotesList } from '@/components/release-notes/release-notes-list';
+import { AppGaFields, GoogleAccountsTab } from './google-settings';
 
 interface SettingsModalProps {
   open: boolean;
@@ -36,7 +37,7 @@ const SOURCE_FIELDS: { key: SourceKey; label: string }[] = [
   { key: 'apiSourcePath', label: 'API repository' },
 ];
 
-export type SettingsTab ='azure' | 'apikeys' | 'atlassian' | 'monitor' | 'appearance' | 'releases';
+export type SettingsTab ='azure' | 'apikeys' | 'google' | 'atlassian' | 'monitor' | 'appearance' | 'releases';
 
 const THEME_OPTIONS = [
   { value: 'light', label: 'Light', Icon: Sun },
@@ -180,6 +181,7 @@ const [newMonitorId, setNewMonitorId] = useState('');
         <div className="flex gap-1 border-b pb-2 mb-4">
           <button style={tabStyle('azure')} onClick={() => setTab('azure')}>Azure</button>
           <button style={tabStyle('apikeys')} onClick={() => setTab('apikeys')}>API Keys</button>
+          <button style={tabStyle('google')} onClick={() => setTab('google')}>Google</button>
           <button style={tabStyle('atlassian')} onClick={() => setTab('atlassian')}>Atlassian</button>
           <button style={tabStyle('monitor')} onClick={() => setTab('monitor')}>Background monitor</button>
           <button style={tabStyle('appearance')} onClick={() => setTab('appearance')}>Appearance</button>
@@ -522,6 +524,10 @@ const [newMonitorId, setNewMonitorId] = useState('');
                   <span className="text-[10px] text-muted-foreground">UptimeRobot → My Monitors → select monitor → ID in URL</span>
                 </div>
 
+                <Separator />
+
+                <AppGaFields app={editingApp} setApp={update => setEditingApp(a => (a ? update(a) : null))} google={draft.google} />
+
                 <div className="flex gap-2 justify-end">
                   <Hint label="Discard these changes and close the form">
                     <Button size="sm" variant="ghost" onClick={cancelEditApp} className="h-7 text-xs gap-1">
@@ -631,6 +637,10 @@ const [newMonitorId, setNewMonitorId] = useState('');
               <p className="text-xs text-muted-foreground">Used to fetch monitor status and downtime logs per app. UptimeRobot → Integration & API → Main API Keys → Read-only API key</p>
             </div>
           </div>
+        )}
+
+        {tab === 'google' && (
+          <GoogleAccountsTab google={draft.google} apps={draft.azure.apps} onChange={google => setDraft(d => ({ ...d, google }))} />
         )}
 
         {/* Background monitor Tab */}

@@ -36,6 +36,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         check: (opts) => ipcRenderer.invoke('certs:check', opts),
     },
 
+    googleAnalytics: {
+        test: (opts) => ipcRenderer.invoke('google-analytics:test', opts),
+        report: (opts) => ipcRenderer.invoke('google-analytics:report', opts),
+    },
+
     toolbox: {
         fetchText: (opts) => ipcRenderer.invoke('toolbox:fetch-text', opts),
     },

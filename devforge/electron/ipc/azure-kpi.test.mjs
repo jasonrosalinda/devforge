@@ -5,7 +5,7 @@ const require = createRequire(import.meta.url);
 const handler = require('./azure-kpi.cjs');
 const { _clearLookups } = require('./azure-metrics.cjs');
 
-const { _mean, _monthlyAverage, _aggregateCost, _fetchCost, _fetchServiceKpi } = handler;
+const { _mean, _monthlyAverage, _aggregateCost, _fetchCost, _fetchServiceKpi, _costCache } = handler;
 
 const SUB = 'sub-1';
 const FARM = '/subscriptions/sub-1/resourceGroups/RG/providers/Microsoft.Web/serverfarms/shared-plan';
@@ -93,6 +93,8 @@ describe('fetchCost', () => {
     const body = JSON.parse(fetchMock.mock.calls[0][1].body);
     expect(body.timePeriod).toEqual({ from: WINDOW.costFrom, to: WINDOW.costTo });
     expect(body.dataset.grouping.map((g) => g.name)).toEqual(['ResourceGroupName', 'ServiceName']);
+    // Own throttle pool instead of the shared default one.
+    expect(fetchMock.mock.calls[0][1].headers.ClientType).toBe('devforge-service-scorecard');
   });
 
   it('explains a 403 as the missing Cost Management Reader role', async () => {
@@ -100,7 +102,10 @@ describe('fetchCost', () => {
     await expect(_fetchCost('tok', SUB, WINDOW)).rejects.toThrow('Cost Management Reader');
   });
 
-  const throttled = (retryAfter) => ({ ...json({ error: 'busy' }, 429), headers: { get: (h) => (h === 'retry-after' ? retryAfter : null) } });
+  const throttled = (retryAfter, extra = {}) => {
+    const h = { 'retry-after': retryAfter, ...extra };
+    return { ...json({ error: 'busy' }, 429), headers: { get: (name) => h[name] ?? null } };
+  };
 
   it('retries once after a 429, waiting as long as Cost Management says', async () => {
     const fetchMock = vi.fn().mockResolvedValueOnce(throttled('0')).mockResolvedValueOnce(json(COST_BODY));
@@ -109,9 +114,32 @@ describe('fetchCost', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
-  it('asks the user to wait when still throttled after the retry', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => throttled('0')));
+  it('asks the user to wait when still throttled after two retries', async () => {
+    const fetchMock = vi.fn(async () => throttled('0'));
+    vi.stubGlobal('fetch', fetchMock);
     await expect(_fetchCost('tok', SUB, WINDOW)).rejects.toThrow('Wait a minute');
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('reads the client-type limit, takes the longest one named, and fails at once when it is too long to sit out', async () => {
+    const fetchMock = vi.fn(async () => throttled('0', { 'x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after': '120' }));
+    vi.stubGlobal('fetch', fetchMock);
+    await expect(_fetchCost('tok', SUB, WINDOW)).rejects.toThrow('Wait about 2 minutes');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sits out one long wait but stops before the waits add up past the cap', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchMock = vi.fn(async () => throttled('40'));
+      vi.stubGlobal('fetch', fetchMock);
+      const done = expect(_fetchCost('tok', SUB, WINDOW)).rejects.toThrow('Wait a minute');
+      await vi.advanceTimersByTimeAsync(40_000);
+      await done;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('surfaces other failures with the status', async () => {
@@ -131,6 +159,7 @@ describe('fetchServiceKpi', () => {
 
   beforeEach(() => {
     _clearLookups();
+    _costCache.clear();
     aiBodies = [];
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       const u = String(url);
@@ -188,7 +217,7 @@ describe('fetchServiceKpi', () => {
 
   it('marks an empty month as no data rather than zero', async () => {
     const r = await _fetchServiceKpi({ client: fakeClient({}), cred: credential }, { config, window: WINDOW, targets: [{ appName: 'svc', site: 'web' }] });
-    expect(r.targets['svc::web'].cpu).toEqual({ value: null, note: 'No data in this month' });
+    expect(r.targets['svc::web'].cpu).toEqual({ value: null, note: 'No data in this range' });
   });
 
   it('reports an app missing from Settings, and a cost failure, without failing the rest', async () => {
@@ -203,6 +232,21 @@ describe('fetchServiceKpi', () => {
     const r = await _fetchServiceKpi({ client: client(), cred: credential }, { config, window: WINDOW, targets: [{ appName: 'web-app', site: 'web' }] });
     expect(r.targets['web-app::web'].scope).toBeNull();
     expect(r.targets['web-app::web'].cpu.error).toContain('App Service plan not found');
+  });
+
+  it('reuses a recent cost result for the same window, but never a failure', async () => {
+    const isCost = (call) => String(call[0]).includes('CostManagement');
+    const opts = { config, window: WINDOW, targets: [] };
+    const failing = vi.fn(async () => json({}, 403));
+    vi.stubGlobal('fetch', failing);
+    expect((await _fetchServiceKpi({ client: client(), cred: credential }, opts)).cost.ok).toBe(false);
+    const ok = vi.fn(async () => json(COST_BODY));
+    vi.stubGlobal('fetch', ok);
+    expect((await _fetchServiceKpi({ client: client(), cred: credential }, opts)).cost.ok).toBe(true);
+    expect((await _fetchServiceKpi({ client: client(), cred: credential }, opts)).cost.ok).toBe(true);
+    expect(ok.mock.calls.filter(isCost)).toHaveLength(1);
+    await _fetchServiceKpi({ client: client(), cred: credential }, { ...opts, window: { ...WINDOW, costTo: '2026-11-30T23:59:59.000Z' } });
+    expect(ok.mock.calls.filter(isCost)).toHaveLength(2);
   });
 
   it('needs an Azure configuration', async () => {

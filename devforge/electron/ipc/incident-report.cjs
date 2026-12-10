@@ -35,6 +35,8 @@ const { fetchCrashData, crashTotals } = require('./azure-crashmonitoring.cjs');
 const { fetchSnatCharts, snatSummary } = require('./azure-snat.cjs');
 const { incidentEpisodes, cleanEpisodes } = require('./anomaly-episodes.cjs');
 const { withoutLoadTest } = require('./ai-query.cjs');
+const { getPageViewInsights } = require('./azure-pageviews.cjs');
+const { cleanGaReport, gaMarkdown } = require('./google-analytics.cjs');
 
 const REPORTS_DIR = path.join(os.homedir(), '.claude', 'agents', 'incident-reports');
 
@@ -1178,7 +1180,13 @@ async function fetchAllIncidentData(token, aiToken, resId, planResId, appId, sta
     fetchUserTraffic(appId, aiToken, timespan),
     fetchFiveXxBursts(appId, aiToken, timespan),
     fetchExceptionPeaks(appId, aiToken, timespan),
-  ]) : Promise.resolve(Array(19).fill(null));
+    // Browser page-load time (App Insights JS SDK), the card's Page Load block. Never throws:
+    // a failed statement comes back as { error } and only the headline one fails the block.
+    getPageViewInsights(
+      (queries) => Promise.all(queries.map(q => runKQL(appId, aiToken, timespan, q).then(rows => rows ?? { error: 'Page view query failed' }))),
+      (endTime - startTime) / 60000,
+    ),
+  ]) : Promise.resolve(Array(20).fill(null));
 
   // Infrastructure signals that need no App Insights — socket/TCP counters, plan
   // capacity, connection growth, per-instance health. These are ARM metrics and
@@ -1198,7 +1206,7 @@ async function fetchAllIncidentData(token, aiToken, resId, planResId, appId, sta
          [exceptionAnalysis, endpointLatency, sqlDeep, deploymentEvents, snatIndicators,
           failedDeps, trafficInsight, highFreqIPs, threadPoolCounters, gcCounters,
           failedUrlsByStatus, slowUrls, oomInsights, dependencyTimeouts,
-          timeoutsByEndpoint, socketSkew, userTraffic, fiveXx, exceptionPeaks],
+          timeoutsByEndpoint, socketSkew, userTraffic, fiveXx, exceptionPeaks, pageViews],
          [socketCounters, planCapacity, connectionsSeries,
           instReqSplit, inst5xxSplit, instProbeSplit, dbCpuSeries, dbMemSeries]]
     = await Promise.all([armPromises, kqlPromises, infraPromises]);
@@ -1224,7 +1232,7 @@ async function fetchAllIncidentData(token, aiToken, resId, planResId, appId, sta
     oomInsights, dependencyTimeouts, timeoutsByEndpoint, socketSkew, userTraffic, exceptionPeaks,
     fiveXxBursts: fiveXx?.bursts ?? null, fiveXxRows: fiveXx?.rows ?? null,
     socketCounters, planCapacity, connectionsSeries, dbCpuSeries, dbMemSeries,
-    instanceHealthSeries, instanceProbeSeries,
+    instanceHealthSeries, instanceProbeSeries, pageViews,
   };
 }
 
@@ -1766,7 +1774,35 @@ function buildTimelineSection(data, downtimeIntervals) {
   return md;
 }
 
-function generateMarkdown({ appName, resourceGroup, startMs, endMs, data, anomaly, hasAppInsights, uptimeRobotIncidents, apiData, apiName }) {
+/**
+ * "## Page Load (App Insights)": browser page-load time from the frontend's `pageViews`,
+ * the same data as App Health Check's Page Load block. '' when App Insights gave none.
+ */
+function pageLoadMarkdown(pv) {
+  if (!pv || pv.error) return '';
+  const ms = (v) => (v == null ? '—' : `${Math.round(v).toLocaleString('en-US')} ms`);
+  let md = '## Page Load (App Insights)\n\n';
+  md += `_Browser page-load time from App Insights \`pageViews\` (JavaScript SDK; navigation start to the load event), ${pv.bin} bins._\n\n`;
+  if (!pv.views) return `${md}> No page views in this window: the site may not run the App Insights JavaScript SDK.\n\n`;
+  md += `**Overall:** ${pv.views.toLocaleString('en-US')} views; avg ${ms(pv.avgMs)}, p50 ${ms(pv.p50Ms)}, p95 ${ms(pv.p95Ms)}, max ${ms(pv.maxMs)}.\n`;
+  const peak = pv.series.reduce((best, p) => (p.avgMs != null && (!best || p.avgMs > best.avgMs) ? p : best), null);
+  if (peak) md += `**Slowest bin:** avg ${ms(peak.avgMs)} (p95 ${ms(peak.p95Ms)}, ${peak.views} views) at ${sgt(peak.t)}.\n`;
+  if (pv.timings) {
+    const t = pv.timings;
+    md += `**Where the time goes** (average of ${t.samples.toLocaleString('en-US')} browser timings): network ${ms(t.networkMs)}, server ${ms(t.sendMs)}, download ${ms(t.receiveMs)}, browser processing ${ms(t.processingMs)}.\n`;
+  }
+  md += '\n';
+  md += mdTable(['Time (SGT)', 'Views', 'Avg', 'P95'], pv.series.map(p => [sgt(p.t), p.views, ms(p.avgMs), ms(p.p95Ms)]));
+  md += '\n';
+  if (pv.pages.length) {
+    md += '### Busiest operations\n\n';
+    md += mdTable(['Operation', 'Views', 'Avg', 'P95'], pv.pages.map(p => [p.name, p.views, ms(p.avgMs), ms(p.p95Ms)]));
+    md += '\n';
+  }
+  return md;
+}
+
+function generateMarkdown({ appName, resourceGroup, startMs, endMs, data, anomaly, hasAppInsights, uptimeRobotIncidents, gaReport, apiData, apiName }) {
   const nowSGT = msToSGT(Date.now());
   const startSGT = msToSGT(startMs);
   const endSGT = msToSGT(endMs);
@@ -2110,6 +2146,10 @@ ${hasAppInsights ? baselineSection(data.baseline) : ''}---
       md += '\n';
     }
   }
+
+  // ── Real-user page load: App Insights pageViews, then Google Analytics ──
+  md += pageLoadMarkdown(data.pageViews);
+  if (gaReport) md += gaMarkdown(gaReport, { sgt, mdTable });
 
   // ── Category 10: Error Intelligence ──
   md += `## 10. Error Intelligence\n\n`;
@@ -3100,6 +3140,7 @@ async function rcaReportMarkdown(opts, stage, collect = collectIncident) {
     endMs: opts.endMs,
     data, anomaly, hasAppInsights,
     uptimeRobotIncidents: opts.uptimeRobotIncidents,
+    gaReport: cleanGaReport(opts.gaReport),
     apiData, apiName,
   });
 }
@@ -3136,6 +3177,7 @@ const handler = (_mainWindow) => {
       const md = generateMarkdown({
         appName, resourceGroup, startMs, endMs, data, anomaly, hasAppInsights,
         uptimeRobotIncidents: opts.uptimeRobotIncidents,
+        gaReport: cleanGaReport(opts.gaReport),
         apiData, apiName,
       });
 

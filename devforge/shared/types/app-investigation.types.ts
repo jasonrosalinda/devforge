@@ -1,5 +1,7 @@
 /** App Investigation — plain-English incident → Azure evidence + source code → findings report. */
 
+import type { GaReport } from './googleAnalytics.types';
+
 export type InvestigationCategory =
     | 'downtime' | 'errors' | 'exceptions' | 'latency' | 'resource'
     | 'restart' | 'deployment' | 'dependency' | 'other';
@@ -120,6 +122,8 @@ export interface IAppInvestigationAPI {
         earlier?: EarlierInvestigation[] | undefined;
         /** UptimeRobot downtime in the window; omitted when not configured or not loaded yet. */
         uptimeRobotIncidents?: UptimeIncident[] | undefined;
+        /** Google Analytics report for the window; omitted when not configured or not loaded. Main re-checks it. */
+        gaReport?: GaReport | undefined;
     }) => Promise<InvestigationResult>;
     /** The release branch (and commit) live at `endMs`, resolved in the repo from the Azure release's commit or branch. */
     deployedRef: (payload: { repoPath: string; endMs: number; release: { commit?: string | undefined; branch?: string | undefined } | null }) => Promise<{

@@ -2,6 +2,14 @@ import type { UserInsights, EntitySeries } from '@shared/types/azureMetrics.type
 
 export const USERS_COLOR = '#a371f7';
 
+/**
+ * The client key is an IP or, when the app records one, a user id. Only an address can be
+ * reputation-looked-up; sending an id to ipapi.is wastes a call and returns nonsense.
+ */
+export function isIpAddress(key: string): boolean {
+  return /^\d{1,3}(\.\d{1,3}){3}$/.test(key) || /^[0-9a-f]*:[0-9a-f:.]*:[0-9a-f:.]*$/i.test(key);
+}
+
 /** A user agent long enough to be worth ranking but not worth reading whole. */
 export const UA_TRUNCATE = 90;
 

@@ -7,7 +7,7 @@ import { IpRepBadges } from './ipRepBadges';
 import { CellSkeleton, PanelSkeleton } from './loadingSkeleton';
 import { UI, PERF_COLORS } from '@/lib/chart-colors';
 import {
-  userStats, topClientShare, looksAutomated, hasUserData, entityChartSeries, plottableKeys, USERS_COLOR,
+  userStats, topClientShare, looksAutomated, hasUserData, entityChartSeries, plottableKeys, USERS_COLOR, isIpAddress,
 } from './users';
 
 type UserAgentRow = { userAgent: string; count: number; rpm: number };
@@ -99,11 +99,11 @@ export function UserPanel({
                   gaps are buckets it made no requests in. Click the highlighted row again for the unique-user line.
                 </>
               : <>
-                  Distinct client IPs per {users.bin ?? 'bucket'} — one value per bucket, so the figures on the row above
+                  Distinct users per {users.bin ?? 'bucket'} — one value per bucket, so the figures on the row above
                   are across buckets, not within them.
                   {s.peak && ` Peak ${s.peak.users.toLocaleString()} at ${fmtSgt(s.peak.t)} SGT.`}
-                  {' '}A client is an IP address, which over-counts anyone on a changing address and under-counts a shared
-                  office or mobile network — read it as traffic sources, not as a head-count.
+                  {' '}A user is the authenticated id, else the browser's anonymous id, else the client IP — the IP
+                  fallback over-counts anyone on a changing address and under-counts a shared office or mobile network.
                 </>
             }
           </div>
@@ -164,7 +164,7 @@ export function UserPanel({
                 >
                   <div className="flex flex-col min-w-0 flex-1">
                     <span className="truncate" style={{ color: 'var(--muted-foreground)' }}>
-                      {c.ip}{c.country ? ` - ${c.country}` : ''} · {fmtSgt(c.firstSeen)} → {fmtSgt(c.lastSeen)} SGT
+                      {isIpAddress(c.ip) ? c.ip : `id: ${c.ip}`}{c.country ? ` - ${c.country}` : ''} · {fmtSgt(c.firstSeen)} → {fmtSgt(c.lastSeen)} SGT
                       <IpRepBadges rep={ipReputations[c.ip]} />
                     </span>
                     <span className="truncate opacity-70" style={{ color: 'var(--muted-foreground)' }}>
@@ -186,8 +186,8 @@ export function UserPanel({
                 );
               })}
               <div style={{ color: UI.textDim, marginTop: 2 }}>
-                Ranked by request count — click one to chart its requests. Badges are ipapi.is reputation for the
-                address; an address with no badge has not resolved yet.
+                Ranked by request count — click one to chart its requests. A client is a user id when the app records
+                one, else its IP. Badges are ipapi.is reputation for IPs; an address with no badge has not resolved yet.
               </div>
             </div>
       )}
@@ -267,7 +267,7 @@ export function UserRows({
       >
         <td
           className="text-muted-foreground font-bold"
-          title="Users: distinct client IPs per time bucket for this site, from App Insights request telemetry. Avg and Peak are across buckets, not within them. Expand for the traffic-source timeline and the busiest addresses and user agents."
+          title="Users: distinct users (authenticated id, else anonymous id, else client IP) per time bucket for this site, from App Insights request telemetry. Avg and Peak are across buckets, not within them. Expand for the traffic-source timeline and the busiest addresses and user agents."
         >
           Users
           {expanded

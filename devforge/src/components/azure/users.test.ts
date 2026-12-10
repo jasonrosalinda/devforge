@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { userStats, topClientShare, looksAutomated, shortUa, hasUserData, entityChartSeries, plottableKeys } from './users';
+import { userStats, topClientShare, looksAutomated, shortUa, hasUserData, entityChartSeries, plottableKeys, isIpAddress } from './users';
 
 import type { TopClient } from '@shared/types/azureMetrics.types';
 
@@ -155,5 +155,17 @@ describe('plottableKeys', () => {
 
   it('is empty for a missing list', () => {
     expect(plottableKeys(undefined).size).toBe(0);
+  });
+});
+
+describe('isIpAddress', () => {
+  it('accepts IPv4 and IPv6 addresses', () => {
+    expect(isIpAddress('203.0.113.7')).toBe(true);
+    expect(isIpAddress('2001:db8::1')).toBe(true);
+  });
+  it('rejects user ids, so they are never sent to the reputation lookup', () => {
+    expect(isIpAddress('a1b2c3d4-0000-4000-8000-123456789abc')).toBe(false);
+    expect(isIpAddress('jason@example.com')).toBe(false);
+    expect(isIpAddress('12345')).toBe(false);
   });
 });

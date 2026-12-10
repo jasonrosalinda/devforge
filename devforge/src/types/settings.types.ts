@@ -36,6 +36,11 @@ export interface AzureAppEntry {
   // Source code (App Investigation reads it, never writes)
   sourcePath?: string;      // local git repository of the app, or its https://github.com URL
   apiSourcePath?: string;   // same, for the API when separate
+  // Google Analytics 4 (optional) — real-user page views and page-load time
+  ga4ServiceAccountId?: string;  // GoogleServiceAccount.id from Settings → Google
+  ga4PropertyId?: string;        // numeric property ID (GA Admin → Property details)
+  ga4HostName?: string;          // only this host, when one property spans several sites
+  ga4PageLoadMetric?: string;    // custom event metric API name, e.g. "customEvent:page_load_time"
 }
 
 /** Used wherever an app has no explicit `sloMs`. One second is the common
@@ -66,9 +71,21 @@ export interface BackgroundMonitorSettings {
   apps: string[];
 }
 
+/** A pasted service-account JSON key. Apps pick one by `id`, so the key is stored once. */
+export interface GoogleServiceAccount {
+  id: string;
+  label: string;
+  json: string;
+}
+
+export interface GoogleSettings {
+  serviceAccounts: GoogleServiceAccount[];
+}
+
 export interface AppSettings {
   azure: AzureSettings;
   apiKeys: ApiKeysSettings;
   atlassian: AtlassianSettings;
   backgroundMonitor: BackgroundMonitorSettings;
+  google: GoogleSettings;
 }

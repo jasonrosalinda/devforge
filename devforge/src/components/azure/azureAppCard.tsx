@@ -30,6 +30,7 @@ import { perfSummary, hasPerfData } from './performance';
 import { cardStatus, type Status } from './status';
 import { UserRows } from './userSection';
 import { PageLoadRows } from './pageLoadSection';
+import { GaRows } from './gaSection';
 import { summarizeInstances } from './instanceStatus';
 import { ExceptionLocationChart } from './exceptionLocationChart';
 import { ExceptionSiteTable } from './exceptionSiteTable';
@@ -38,6 +39,7 @@ import type { EndpointDepsState } from '@/hooks/useAzureMetrics';
 import { useCopyElementAsImage, loadHtml2Canvas } from '@/hooks/useCopyElementAsImage';
 import { useUptimeRobotMonitor } from '@/hooks/useUptimeRobotMonitor';
 import { useIpReputation } from '@/hooks/useIpReputation';
+import { isIpAddress } from './users';
 import { UI, PERF_COLORS, resolveCssColor } from '@/lib/chart-colors';
 
 
@@ -930,7 +932,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
     ...(metrics.requestInsights?.highFreq ?? []),
     ...(metrics.apiRequestInsights?.highFreq ?? []),
   ].map(u => u.ip).concat(
-    (metrics.requestInsights?.userInsights?.topIps ?? []).map(c => c.ip),
+    (metrics.requestInsights?.userInsights?.topIps ?? []).map(c => c.ip).filter(isIpAddress),
   );
   const ipReputations = useIpReputation(lookupIps);
   const [urExpanded, setUrExpanded] = useState(false);
@@ -986,7 +988,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
   const [verdictTarget, setVerdictTarget] = useState<ReleaseVerdictTarget | null>(null);
   const [fiveXxTarget, setFiveXxTarget] = useState<FiveXxTarget | null>(null);
   const [visibleBlocks, setVisibleBlocks] = useState({
-    remarks: true, cpu: true, memory: true, database: true, users: true, pageload: true,
+    remarks: true, cpu: true, memory: true, database: true, users: true, pageload: true, ga: true,
     exceptions: true, instances: true, uptimerobot: true, snat: true,
     restarts: true, crashes: true, performance: true, anomaly: true,
     frontend: true, api: true, timeline: true,
@@ -1845,6 +1847,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
                 { key: 'database',     label: 'Database' },
                 { key: 'users',        label: 'Users' },
                 { key: 'pageload',     label: 'Page Load' },
+                { key: 'ga',           label: 'Google Analytics' },
                 { key: 'performance',  label: 'Performance' },
                 { key: 'exceptions',   label: 'Exceptions' },
                 { key: 'instances',    label: 'Instances' },
@@ -2410,6 +2413,10 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
                 loading={detailsLoading && !detailsLoaded}
                 unavailableMessage={detailsLoaded && metrics.pageViews === null ? 'Requires App Insights Application ID in settings' : undefined}
               />
+            )}
+            {/* Real-user page load and views from GA4. Lazy: fetched on first expand. */}
+            {visibleBlocks.ga && (
+              <GaRows appKey={appKey} rangeStart={rangeStart} rangeEnd={rangeEnd} syncId={hoverSyncId} />
             )}
             {visibleBlocks.anomaly && (
               <AnomalyDetectionRow

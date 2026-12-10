@@ -1071,6 +1071,50 @@ describe('rcaReportMarkdown', () => {
     expect(md).toContain('| 2026-11-10 20:00 SGT | 2026-11-10 20:20 SGT | Critical | 21 | CPU 99.0%, API 5xx 13.6% |');
     expect(md).not.toContain('noise');
   });
+
+  it('adds the Google Analytics section from the page\'s report, re-checked', async () => {
+    const data = makeData();
+    const collect = async () => ({ data, anomaly: computeAnomalyScore(data), hasAppInsights: true, apiData: null, apiName: null });
+    const t0 = Date.parse('2026-11-10T12:00:00Z');
+    const gaReport = {
+      propertyId: '123', timeZone: 'Asia/Singapore', startMs: t0, endMs: t0 + 3600_000, dataGrainMinutes: 1, hasLoad: true,
+      metric: 'customEvent:page_load_time', series: Array.from({ length: 60 }, (_, i) => ({ atMs: t0 + i * 60_000, views: 20, loadSum: 20 * (i === 30 ? 9000 : 1500), loadCount: 20 })),
+      pages: [], pagesDates: { start: '2026-11-10', end: '2026-11-10' }, thresholded: false, otherRow: false, lagFromMs: null,
+    };
+    const md = await handler._rcaReportMarkdown({ appName: 'a', resourceGroup: 'rg', startMs: t0, endMs: t0 + 3600_000, gaReport }, () => {}, collect);
+    expect(md).toContain('## Google Analytics (real users)');
+    expect(md).toContain('peak 9,000 ms at 2026-11-10 20:30 SGT');
+    const without = await handler._rcaReportMarkdown({ appName: 'a', resourceGroup: 'rg', startMs: t0, endMs: t0 + 3600_000, gaReport: { junk: true } }, () => {}, collect);
+    expect(without).not.toContain('## Google Analytics');
+  });
+});
+
+describe('Page Load (App Insights) section', () => {
+  const pageViews = {
+    bin: '5m', views: 300, avgMs: 1800, p50Ms: 1500, p95Ms: 5200, maxMs: 9100,
+    series: [
+      { t: '2026-11-10T12:00:00Z', avgMs: 1500, p95Ms: 3000, views: 100 },
+      { t: '2026-11-10T12:05:00Z', avgMs: 4200, p95Ms: 9000, views: 120 },
+      { t: '2026-11-10T12:10:00Z', avgMs: 1400, p95Ms: 2800, views: 80 },
+    ],
+    pages: [{ name: '/drug/abc', views: 200, avgMs: 2100, p95Ms: 6000 }],
+    timings: { samples: 250, networkMs: 100, sendMs: 900, receiveMs: 50, processingMs: 700, totalMs: 1750 },
+  };
+
+  it('summarises the browser page-load time with its slowest bin', () => {
+    const md = render(makeData({ pageViews }));
+    expect(md).toContain('## Page Load (App Insights)');
+    expect(md).toContain('**Overall:** 300 views; avg 1,800 ms, p50 1,500 ms, p95 5,200 ms, max 9,100 ms.');
+    expect(md).toContain('**Slowest bin:** avg 4,200 ms (p95 9,000 ms, 120 views) at 2026-11-10 20:05 SGT.');
+    expect(md).toContain('server 900 ms');
+    expect(md).toContain('| /drug/abc | 200 | 2,100 ms | 6,000 ms |');
+  });
+
+  it('says when the site sends no page views, and is absent without App Insights data', () => {
+    expect(render(makeData({ pageViews: { ...pageViews, views: 0, series: [], pages: [] } }))).toContain('No page views in this window');
+    expect(render(makeData({ pageViews: null }))).not.toContain('## Page Load (App Insights)');
+    expect(render(makeData({ pageViews: { error: 'boom' } }))).not.toContain('## Page Load (App Insights)');
+  });
 });
 
 describe('SNAT ports section', () => {

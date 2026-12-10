@@ -5,6 +5,7 @@ import type { IAppInvestigationAPI } from './app-investigation.types';
 import type { IServiceKpiAPI } from './serviceKpi.types';
 import type { IAzureConfigAPI } from './azureConfig.types';
 import type { ICertsAPI } from './certs.types';
+import type { GaReport, IGoogleAnalyticsAPI } from './googleAnalytics.types';
 
 export type ReportKind = 'rca' | 'investigation';
 
@@ -37,6 +38,8 @@ export interface IncidentPayload {
     frontDoorResourceId?: string | undefined;
     loadBalancerResourceId?: string | undefined;
     uptimeRobotIncidents?: unknown[] | undefined;
+    /** Google Analytics real-user report for the window; undefined when not configured or not loaded. */
+    gaReport?: GaReport | undefined;
     /** App Investigation: the anomaly episodes its charts show, used instead of the report's own. */
     episodes?: unknown[] | undefined;
 }
@@ -120,7 +123,7 @@ export interface IElectronAPI {
     // Azure Monitor Metrics  (new)
     azureMetrics: IAzureMetricsAPI;
 
-    // Service KPI — one month's averages, 5xx counts and cost per configured app
+    // Service Scorecard — one date range's averages, 5xx counts and cost per configured app
     serviceKpi: IServiceKpiAPI;
 
     // Config Diff — app setting / connection string names across two sites or slots
@@ -128,6 +131,9 @@ export interface IElectronAPI {
 
     // Cert & Domain Expiry — TLS certificate days left per app host
     certs: ICertsAPI;
+
+    // Google Analytics 4 — real-user page views and page-load time (service account key from Settings → Google)
+    googleAnalytics: IGoogleAnalyticsAPI;
 
     // Toolbox — load a text file from a URL (main process, so CORS doesn't block it)
     toolbox: {

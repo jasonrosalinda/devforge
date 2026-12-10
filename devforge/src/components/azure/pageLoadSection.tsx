@@ -69,7 +69,7 @@ function TimingBreakdown({ timings }: { timings: NonNullable<PageViewInsights['t
   );
 }
 
-function PageLoadPanel({ pv, syncId }: { pv: PageViewInsights; syncId?: string | undefined }) {
+export function PageLoadPanel({ pv, syncId }: { pv: PageViewInsights; syncId?: string | undefined }) {
   const series = pv.series
     .filter(p => p.avgMs != null)
     .map(p => ({ t: p.t, v: p.avgMs!, m: p.p95Ms ?? p.avgMs! }));

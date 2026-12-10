@@ -132,6 +132,13 @@ app.whenReady().then(() => {
     }
 
     try {
+        require('./ipc/google-analytics.cjs')();
+        console.log('✅ google-analytics handlers registered');
+    } catch (err) {
+        console.error('❌ Failed to load google-analytics.cjs:', err);
+    }
+
+    try {
         require('./ipc/cert-expiry.cjs')();
         console.log('✅ cert-expiry handlers registered');
     } catch (err) {
