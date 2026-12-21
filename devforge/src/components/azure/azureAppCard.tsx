@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Share2, ChevronDown, ChevronRight, Sparkles, SlidersHorizontal, Loader2, SearchCode } from 'lucide-react';
-import { buildInvestigationRequest, requestInvestigation } from '@/lib/investigation-request';
+import { buildExceptionInvestigationRequest, buildInvestigationRequest, requestInvestigation } from '@/lib/investigation-request';
 import { marked } from 'marked';
 import { Hint } from '@/components/ui/hint';
 import { toast } from 'sonner';
@@ -1676,6 +1676,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
     // which is capped at 50 sampled records and so cannot state a real total.
     sites?: ExceptionSiteRow[] | null | undefined,
     siteTopN?: number | null | undefined,
+    site: 'fe' | 'api' = 'fe',
   ): React.ReactNode => (
     types.length === 0
       ? <tr><td colSpan={4} style={{ fontSize: 10, fontStyle: 'italic', color: 'var(--muted-foreground)', paddingBottom: 4 }}>No exception type data</td></tr>
@@ -1716,6 +1717,34 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
               <tr style={{ borderTop: '1px solid rgba(255,255,255,0.03)', background: 'rgba(248,81,73,0.03)' }}>
                 <td colSpan={4} style={{ paddingLeft: 32, paddingRight: 8, paddingTop: 4, paddingBottom: 6 }}>
                   <ExceptionSiteTable rows={typeSites} topN={siteTopN} />
+                </td>
+              </tr>
+            )}
+            {isSelected && (
+              <tr style={{ background: 'rgba(248,81,73,0.03)' }} data-html2canvas-ignore="true">
+                <td colSpan={4} style={{ paddingLeft: 32, paddingTop: 4, paddingBottom: 2 }}>
+                  <Hint label="Open App Investigation on this exception: it searches the deployed code for where it is thrown and why">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="h-6 gap-1 px-2 text-[10px]"
+                      onClick={ev => {
+                        ev.stopPropagation();
+                        // Throw sites from the server-side query, else the sampled records' top frames.
+                        const throwSites = typeSites.length ? typeSites : filtered.map(d => {
+                          const f = d.parsedStack ? getMeaningfulFrame(d.parsedStack) : null;
+                          return { method: f?.method || d.method, file: f?.fileName, lines: f?.line ? [f.line] : [], trueCount: 1 };
+                        });
+                        requestInvestigation(buildExceptionInvestigationRequest({
+                          appKey, appLabel: platformName, site, hasApi: !!releaseApiName, type: e.type, count: shown,
+                          sites: throwSites, rangeStartMs: timelineStartMs, rangeEndMs: timelineEndMs,
+                        }));
+                      }}
+                    >
+                      <SearchCode className="h-3 w-3" />
+                      Investigate in code
+                    </Button>
+                  </Hint>
                 </td>
               </tr>
             )}
@@ -2557,7 +2586,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
                         syncId={hoverSyncId}
                       />
                       {errTab === 'generic'
-                        ? renderErrTypes(genericTypes, genericDetails, selectedErrType, setSelectedErrType, genericSites, metrics.requestInsights.excSiteTopN)
+                        ? renderErrTypes(genericTypes, genericDetails, selectedErrType, setSelectedErrType, genericSites, metrics.requestInsights.excSiteTopN, 'fe')
                         : errTab === 'timeout'
                         ? renderTimeoutTab(timeoutIns, fmtExcTime)
                         : errTab === 'oom'
@@ -2725,7 +2754,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
                           syncId={hoverSyncId}
                         />
                         {errAPITab === 'generic'
-                          ? renderErrTypes(apiGenericTypes, apiGenericDetails, selectedErrAPIType, setSelectedErrAPIType, apiGenericSites, metrics.apiRequestInsights.excSiteTopN)
+                          ? renderErrTypes(apiGenericTypes, apiGenericDetails, selectedErrAPIType, setSelectedErrAPIType, apiGenericSites, metrics.apiRequestInsights.excSiteTopN, 'api')
                           : errAPITab === 'timeout'
                           ? renderTimeoutTab(apiTimeoutIns, fmtExcTime)
                           : errAPITab === 'oom'
