@@ -28,12 +28,17 @@ const useCustomTitlebar = process.platform === 'win32';
 // One instance only: a second launch (e.g. while devForge sits in the tray) quits
 // itself and surfaces the running window instead.
 let primaryWindow = null;
+const deepLink = require('./ipc/deep-link.cjs');
 if (!app.requestSingleInstanceLock()) {
     app.quit();
 } else {
-    app.on('second-instance', () => {
-        if (primaryWindow) backgroundMonitor.showMain(primaryWindow);
+    // A clicked devforge:// link arrives here when devForge is already running.
+    app.on('second-instance', (_e, argv) => {
+        if (!primaryWindow) return;
+        backgroundMonitor.showMain(primaryWindow);
+        deepLink.deliver(primaryWindow, argv);
     });
+    deepLink.install(app, ipcMain);
 }
 
 function createWindow() {

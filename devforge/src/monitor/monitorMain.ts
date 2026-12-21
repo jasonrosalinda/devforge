@@ -21,6 +21,9 @@ import {
 import { CERT_CHECK_MS, certAlertLines } from './certAlerts';
 import { EVENT_POLL_MS, SNAT_WINDOW_MS, diffEvents, eventWindow, rebase, type EventWatch } from './eventAlerts';
 import type { CertStatus } from '@shared/types/certs.types';
+import type { PageSpeedInsightResult } from '@shared/types/pageSpeedInsight.types';
+import { googleApi } from '@/services/googleApi';
+import { baselineKey, isPageSpeedDue, pagespeedAlertLines, pagespeedMonitorConfig, slimBaseline } from './pagespeedAlerts';
 
 const WINDOW_MS = 6 * 3_600_000;
 const TICK_MS = 60_000;
@@ -43,6 +46,12 @@ let certState: Record<string, CertStatus | undefined> = {};
 const eventWatch: Record<string, EventWatch> = {};
 const eventLastPoll: Record<string, number> = {};
 const eventAnchor: Record<string, number> = {};
+// Scheduled PageSpeed audits. Baselines persist (same-origin localStorage), so a restart
+// compares with the last check instead of starting over; the last-run time does not, so
+// a restart checks once straight away.
+const PAGESPEED_BASELINES_KEY = 'pagespeed-monitor:baselines';
+let pagespeedLastRun: number | undefined;
+let pagespeedRunning = false;
 
 /** An IPC rejection arrives as "Error invoking remote method '…': Error: <message>". */
 function ipcErrorMessage(e: unknown): string {
@@ -57,6 +66,8 @@ async function tick() {
     // Read every time, so a changed app list or key applies without a restart.
     const settings = await loadSettings();
     const { azure, apiKeys, backgroundMonitor } = settings;
+    // Independent of Azure and minutes long, so it runs beside the check, not inside it.
+    void checkPageSpeed(backgroundMonitor.pagespeed, apiKeys.pagespeedApiKey);
     if (!azure.subscriptionId || !azure.apps.length) return;
     await checkSavedQueries(azure);
 
@@ -263,3 +274,45 @@ async function checkSavedQueries(azure: AzureSettings): Promise<void> {
   }
 }
 
+
+function loadPageSpeedBaselines(): Record<string, PageSpeedInsightResult> {
+  try {
+    const v = JSON.parse(localStorage.getItem(PAGESPEED_BASELINES_KEY) || '{}');
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+  } catch { return {}; }
+}
+
+/** Every `everyHours`: each URL × strategy audited `runs` times (median). An alert when LCP or
+ *  TBT really regressed since the previous check; the first check of a URL only records. */
+async function checkPageSpeed(raw: Parameters<typeof pagespeedMonitorConfig>[0], apiKey: string | undefined): Promise<void> {
+  const cfg = pagespeedMonitorConfig(raw);
+  const nowMs = Date.now();
+  if (pagespeedRunning || !apiKey || !isPageSpeedDue(cfg, pagespeedLastRun, nowMs)) return;
+  pagespeedRunning = true;
+  pagespeedLastRun = nowMs;
+  try {
+    const baselines = loadPageSpeedBaselines();
+    for (const url of cfg.urls) {
+      for (const strategy of cfg.strategies) {
+        let result: PageSpeedInsightResult;
+        try {
+          result = await googleApi.runPagespeed(url, apiKey, strategy, cfg.runs, 'median');
+        } catch (e) {
+          console.warn(`[monitor] PageSpeed ${strategy} ${url} failed`, e);
+          continue;
+        }
+        // Every run failed (quota, site down): keep the old baseline rather than record nothing.
+        if (!result.runHistory?.some(r => r.largestContentfulPaint.numericValue > 0)) continue;
+        const key = baselineKey(url, strategy);
+        const lines = pagespeedAlertLines(baselines[key], result);
+        baselines[key] = slimBaseline(result);
+        if (lines.length) {
+          await window.electronAPI.backgroundMonitor.alert({ title: `PageSpeed regressed — ${strategy}`, body: `${url}\n${lines.join('\n')}`, open: 'pagespeed' });
+        }
+      }
+    }
+    try { localStorage.setItem(PAGESPEED_BASELINES_KEY, JSON.stringify(baselines)); } catch (e) { console.warn('[monitor] PageSpeed baselines not saved', e); }
+  } finally {
+    pagespeedRunning = false;
+  }
+}

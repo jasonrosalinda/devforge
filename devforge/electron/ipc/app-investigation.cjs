@@ -903,6 +903,46 @@ function citationWarning({ checked, bad }) {
     };
 }
 
+/**
+ * Root Cause hypotheses (one per `**Cause:**` block) that point at nothing in the report: no
+ * clock time (how an Evidences bullet is referred to; its number is only added on the page), no
+ * figure, no verified `path:line` or commit, no screenshot. Lenient on purpose: anything that
+ * looks like support counts, the Confidence line is ignored, and a hypothesis already marked
+ * **Insufficient evidence in this repository.** is not flagged again. Pure.
+ *
+ * @param bad  checkCitations' bad list: a cite in it does not back anything.
+ * @returns {Array<{ rank: number, cause: string }>}
+ */
+function unbackedHypotheses(report, bad = []) {
+    const section = sectionOf(report, 'Root Cause');
+    const badCites = new Set(bad.map(b => b.cite));
+    const blocks = section.split(/\n(?=[^\n]*\*\*Cause:?\*\*)/).filter(b => /\*\*Cause:?\*\*/.test(b));
+    const out = [];
+    blocks.forEach((block, n) => {
+        const verified = [...block.matchAll(CITE_RE)].some(m => CITE_EXT.has(m[3].toLowerCase()) && !badCites.has(m[0]))
+            || [...block.matchAll(SHA_RE)].some(m => !badCites.has(m[0]));
+        const prose = block
+            .replace(/\*\*Confidence:?\*\*[^\n]*/g, '')              // "what would raise it" is not evidence
+            .replace(/`[^`\n]*`/g, '')                              // cites, checked above; a bad one's digits are no figure
+            // rank markers, bold too ("**2. Platform blip**"): the next hypothesis's heading ends this block
+            .replace(/^\s*(?:[-*]\s*)?(?:#+\s*)?\**\s*(?:\d+[.)]|\(?\b(?:hypothesis|H)\s*\d+\)?[.:]?)\s*/gim, '')
+            .replace(/\b[1-5]xx\b/gi, '');                          // a status class is not a figure
+        if (verified || /\d/.test(prose) || /screenshot/i.test(prose) || /Insufficient evidence in this repository/i.test(block)) return;
+        const cause = /\*\*Cause:?\*\*:?\s*([^\n]*)/.exec(block)?.[1].trim() ?? '';
+        out.push({ rank: n + 1, cause: cause.length > 90 ? `${cause.slice(0, 89)}…` : cause });
+    });
+    return out;
+}
+
+/** The run warning for unbacked hypotheses, or null. Pure. */
+function hypothesisWarning(list) {
+    if (!list.length) return null;
+    return {
+        code: 'UNBACKED_HYPOTHESES',
+        message: `Not backed by the evidence above: ${list.map(h => `hypothesis ${h.rank}${h.cause ? ` (“${h.cause}”)` : ''}`).join('; ')}. ${list.length === 1 ? 'It cites' : 'They cite'} no Evidences time, telemetry figure, or verified file or commit, so treat ${list.length === 1 ? 'it' : 'them'} as a guess.`,
+    };
+}
+
 // A GitHub URL in the repository setting: devForge keeps its own clone, so no local path is needed.
 const GITHUB_URL = /^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i;
 const isRepoUrl = (s) => /^(https?:|git@|ssh:)/i.test(String(s ?? '').trim());
@@ -979,6 +1019,59 @@ async function deployedWorktree(root, ref, baseDir) {
 
 const appsOf = (config) => (Array.isArray(config?.apps) ? config.apps.filter(a => a && typeof a.name === 'string' && a.name) : []);
 
+// Azure telemetry is the slow part of a run, so a re-run of the same app, sites and window
+// reuses it for a while. The key is everything collection reads (incidentOpts), so another
+// window, app or resource id never matches. Releases and git are always read fresh.
+const TELEMETRY_TTL_MS = 30 * 60 * 1000;
+const TELEMETRY_CACHE_MAX = 4; // each entry can be MBs of rows
+
+/** A live cached collection for this key, or null. Pure apart from dropping an expired entry. */
+function telemetryHit(cache, key, nowMs) {
+    const hit = cache.get(key);
+    if (hit && nowMs - hit.at < TELEMETRY_TTL_MS) return hit;
+    cache.delete(key);
+    return null;
+}
+
+// Recent investigations live in a JSON file in userData: 100 full reports (findings + RCA,
+// ~15–20 KB each) would crowd the localStorage quota every page shares.
+const HISTORY_MAX = 100;
+const isHistoryEntry = (e) => !!e && typeof e.id === 'string' && typeof e.report === 'string' && !!e.interpretation && typeof e.interpretation === 'object';
+
+/**
+ * The stored list, or null when there is no file yet (the page then migrates). A read error
+ * (a locked file) throws, so the page never saves over a list it could not read; a corrupt
+ * file is moved aside to `<file>.corrupt-<ms>` and read as empty.
+ */
+function readHistory(file) {
+    if (!fs.existsSync(file)) return null;
+    const text = fs.readFileSync(file, 'utf8');
+    try {
+        const parsed = JSON.parse(text);
+        return Array.isArray(parsed) ? parsed.filter(isHistoryEntry) : [];
+    } catch {
+        fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
+        return [];
+    }
+}
+
+/** Writes the list whole, via a temp file and a rename, so a crash mid-write never loses it. */
+function writeHistory(file, entries) {
+    if (!Array.isArray(entries)) throw tagged('Invalid history.', 'BAD_HISTORY');
+    const tmp = `${file}.tmp`;
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(tmp, JSON.stringify(entries.filter(isHistoryEntry).slice(0, HISTORY_MAX)), 'utf8');
+    fs.renameSync(tmp, file);
+}
+
+/** Remembers a collection, dropping expired entries and the oldest past the cap. */
+function rememberTelemetry(cache, key, collected, nowMs) {
+    for (const [k, v] of cache) if (nowMs - v.at >= TELEMETRY_TTL_MS) cache.delete(k);
+    cache.delete(key);
+    cache.set(key, { at: nowMs, collected });
+    while (cache.size > TELEMETRY_CACHE_MAX) cache.delete(cache.keys().next().value);
+}
+
 // ─── IPC ──────────────────────────────────────────────────────────────────────
 
 module.exports = function (mainWindow, deps = {}) {
@@ -1011,6 +1104,16 @@ module.exports = function (mainWindow, deps = {}) {
     const validatedRoots = new Set();
     // Each run's deployed file list, by the folder it was read from, so a bare file name opens too.
     const treeByRoot = new Map();
+    const telemetryCache = new Map();
+    const now = deps.now ?? Date.now;
+    const historyFile = () => deps.historyFile ?? path.join(require('electron').app.getPath('userData'), 'app-investigation-history.json');
+
+    ipcMain.handle('app-investigation:history-load', () => {
+        try { return { success: true, entries: readHistory(historyFile()) }; } catch (err) { return { success: false, error: err.message }; }
+    });
+    ipcMain.handle('app-investigation:history-save', (_event, entries) => {
+        try { writeHistory(historyFile(), entries); return { success: true }; } catch (err) { return { success: false, error: err.message }; }
+    });
 
     ipcMain.handle('app-investigation:pick-repo', async () => {
         try {
@@ -1097,17 +1200,27 @@ module.exports = function (mainWindow, deps = {}) {
                 if (otherRoot === root) otherRoot = null;
             }
 
-            progress({ phase: 'azure', detail: `Pulling Azure telemetry for ${app.platformName || app.name}, ${sgtDisplay(i.startMs)} → ${sgtDisplay(i.endMs)}` });
-            const [collected, releases] = await Promise.all([
-                incidentReport._collectIncident(incidentOpts(payload.config, app, i.startMs, i.endMs)),
+            const opts = incidentOpts(payload.config, app, i.startMs, i.endMs);
+            const cacheKey = JSON.stringify(opts);
+            const reused = payload?.refreshTelemetry === true ? null : telemetryHit(telemetryCache, cacheKey, now());
+            progress({ phase: 'azure', detail: reused
+                ? `Reusing Azure telemetry fetched at ${sgtDisplay(reused.at)} for ${app.platformName || app.name}`
+                : `Pulling Azure telemetry for ${app.platformName || app.name}, ${sgtDisplay(i.startMs)} → ${sgtDisplay(i.endMs)}` });
+            const [fetched, releases] = await Promise.all([
+                reused ? reused.collected : incidentReport._collectIncident(opts),
                 loadReleases(payload.config, app, i.startMs, i.endMs),
             ]);
             if (current.cancelled) throw tagged('Cancelled.', 'CANCELLED');
+            // A run whose App Insights token failed is not kept: the next run should try again.
+            // Judged on the ids collectIncident resolved (Settings or looked up in Azure), not Settings alone.
+            const aiResolved = !!(fetched.aiIds?.fe || fetched.aiIds?.api);
+            if (!reused && (!aiResolved || fetched.aiTokenOk !== false)) rememberTelemetry(telemetryCache, cacheKey, fetched, now());
             const uptime = cleanUptimeIncidents(payload?.uptimeRobotIncidents);
             // The page's episodes are App Health Check's detector on the 1-minute data it charts,
             // so the agent reads the episodes the engineer sees; the port's are the fallback.
+            // A copy, so the cached collection keeps its own.
             const pageEpisodes = cleanEpisodes(payload?.episodes);
-            if (pageEpisodes) collected.data.episodes = pageEpisodes;
+            const collected = pageEpisodes ? { ...fetched, data: { ...fetched.data, episodes: pageEpisodes } } : fetched;
             const azureReport = incidentReport._generateMarkdown({
                 appName: app.name, resourceGroup: app.resourceGroup, startMs: i.startMs, endMs: i.endMs,
                 data: collected.data, anomaly: collected.anomaly, hasAppInsights: collected.hasAppInsights,
@@ -1231,6 +1344,8 @@ module.exports = function (mainWindow, deps = {}) {
             const citations = await checkCitations(report, [code, other].filter(Boolean));
             const citeWarning = citationWarning(citations);
             if (citeWarning) warnings.push(citeWarning);
+            const unbacked = hypothesisWarning(unbackedHypotheses(report, citations.bad));
+            if (unbacked) warnings.push(unbacked);
 
             return {
                 success: true,
@@ -1243,6 +1358,7 @@ module.exports = function (mainWindow, deps = {}) {
                     branch: code.seed.branch,
                     head: code.seed.head,
                     ...(other ? { otherRepoRoot: other.codeRoot, otherTarget: other.site } : {}),
+                    ...(reused ? { telemetryReusedAt: reused.at } : {}),
                     deniedTools: denied.concat(meta.permissionDenials?.map(d => d.tool_name) ?? []),
                     warnings,
                 },
@@ -1293,7 +1409,7 @@ module.exports = function (mainWindow, deps = {}) {
 
 module.exports.__test__ = {
     guardQuery, parseSgt, buildInterpretPrompt, parseInterpretation, normalizeInterpretation,
-    capAzureReport, API_REPORT_LINES, AZURE_REPORT_LINES, deployedWorktree, prepareCode, checkCitations, citationWarning, cleanEarlier, cleanEpisodes, sectionOf, parseFollowUps, vetFollowUp, followUpResults, revisePrompt, FOLLOW_UP_INSTRUCTION, buildCodeMap, locateMentioned, cleanUptimeIncidents, uptimePeriod,
+    capAzureReport, API_REPORT_LINES, AZURE_REPORT_LINES, deployedWorktree, prepareCode, checkCitations, citationWarning, unbackedHypotheses, hypothesisWarning, telemetryHit, rememberTelemetry, TELEMETRY_TTL_MS, TELEMETRY_CACHE_MAX, readHistory, writeHistory, HISTORY_MAX, cleanEarlier, cleanEpisodes, sectionOf, parseFollowUps, vetFollowUp, followUpResults, revisePrompt, FOLLOW_UP_INSTRUCTION, buildCodeMap, locateMentioned, cleanUptimeIncidents, uptimePeriod,
     buildGitSeedArgs, gatherGitSeed, resolveDeployedRef, liveRelease, formatReleases, formatChanges, buildInvestigationPrompt, resolveCitation, resolveRepoRoot, isGithubUrl, incidentOpts,
     HEADINGS, FINDINGS_HEADINGS, DIRECTIVE, INTERPRET_FLAGS, OUT_OF_SCOPE_PHRASE, CATEGORIES, MAX_WINDOW_MS,
     writeAttachments, MAX_IMAGES,

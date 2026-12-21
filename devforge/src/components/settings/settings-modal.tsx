@@ -9,6 +9,8 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
+import { Textarea } from '@/components/ui/textarea';
+import { PAGESPEED_DEFAULTS, PAGESPEED_MIN_RUNS, pagespeedMonitorConfig } from '@/monitor/pagespeedAlerts';
 import { isElectron } from '@/lib/environment';
 import { useSettings } from '@/context/settings-context';
 import type { AppSettings, AzureAppEntry } from '@/types/settings.types';
@@ -711,6 +713,7 @@ const [newMonitorId, setNewMonitorId] = useState('');
                       before (the Release Verdict) and the verdict is Regressed.
                     </li>
                     <li>A host&apos;s certificate drops under 14 days left, and again when it expires.</li>
+                    <li>A scheduled PageSpeed audit (below, when on) finds LCP or TBT really regressed.</li>
                   </ul>
                   <p className="text-xs text-muted-foreground">
                     Each alert fires once. An anomaly alerts again only if it gets worse.
@@ -737,6 +740,69 @@ const [newMonitorId, setNewMonitorId] = useState('');
                     </label>
                   ))}
               </div>
+
+              <Separator />
+
+              {(() => {
+                const ps = { ...PAGESPEED_DEFAULTS, ...bm.pagespeed };
+                const setPs = (patch: Partial<typeof ps>) => setBm({ pagespeed: { ...ps, ...patch } });
+                const off = !bm.enabled || !ps.enabled;
+                const valid = pagespeedMonitorConfig(ps);
+                const calls = valid.urls.length * valid.strategies.length * valid.runs;
+                const toggleStrategy = (s: 'mobile' | 'desktop', on: boolean) =>
+                  setPs({ strategies: on ? [...new Set([...ps.strategies, s])] : ps.strategies.filter(x => x !== s) });
+                return (
+                  <div className="flex flex-col gap-3">
+                    <div className="flex items-start justify-between gap-4">
+                      <div className="flex flex-col gap-1">
+                        <Label className="text-xs" htmlFor="bm-pagespeed">Scheduled PageSpeed audits</Label>
+                        <p className="text-xs text-muted-foreground">
+                          Audits these URLs on a schedule and alerts when LCP or TBT really got worse since the last check
+                          (the runs no longer overlap, the same verdict the PageSpeed page uses), never on run-to-run noise.
+                          The first check of a URL only records. Clicking the alert opens PageSpeed. Uses the PageSpeed API
+                          key from API Keys.
+                        </p>
+                        {!draft.apiKeys.pagespeedApiKey && (
+                          <p className="text-xs text-destructive">No PageSpeed API key set on the API Keys tab.</p>
+                        )}
+                      </div>
+                      <Switch id="bm-pagespeed" checked={ps.enabled} onCheckedChange={v => setPs({ enabled: v })} disabled={!bm.enabled} />
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      <Label className="text-xs" htmlFor="bm-pagespeed-urls">URLs, one per line (https only)</Label>
+                      <Textarea
+                        id="bm-pagespeed-urls"
+                        value={ps.urls.join('\n')}
+                        onChange={e => setPs({ urls: e.target.value.split('\n') })}
+                        placeholder="https://www.example.com/"
+                        className="min-h-[72px] text-xs font-mono"
+                        disabled={off}
+                      />
+                    </div>
+                    <div className="flex flex-wrap items-center gap-4 text-xs">
+                      {(['mobile', 'desktop'] as const).map(s => (
+                        <label key={s} className="flex items-center gap-1.5">
+                          <input type="checkbox" checked={ps.strategies.includes(s)} onChange={e => toggleStrategy(s, e.target.checked)} disabled={off} />
+                          <span className="capitalize">{s}</span>
+                        </label>
+                      ))}
+                      <label className="flex items-center gap-1.5">
+                        Runs
+                        <Input type="number" min={PAGESPEED_MIN_RUNS} max={10} value={ps.runs} onChange={e => setPs({ runs: Number(e.target.value) })} className="h-7 w-16 text-xs" disabled={off} />
+                      </label>
+                      <label className="flex items-center gap-1.5">
+                        Every
+                        <Input type="number" min={1} max={168} value={ps.everyHours} onChange={e => setPs({ everyHours: Number(e.target.value) })} className="h-7 w-16 text-xs" disabled={off} />
+                        hours
+                      </label>
+                    </div>
+                    <p className="text-xs text-muted-foreground">
+                      Each check costs {calls} PageSpeed API call{calls === 1 ? '' : 's'} (URLs × devices × runs, at least {PAGESPEED_MIN_RUNS} runs so
+                      noise can be told apart), against the key&apos;s daily quota.
+                    </p>
+                  </div>
+                );
+              })()}
             </div>
           );
         })()}

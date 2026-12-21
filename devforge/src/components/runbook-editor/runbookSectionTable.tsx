@@ -4,7 +4,8 @@
 // read-only — plain-text editing would lose them — with an opt-in to replace.
 
 import { memo } from 'react';
-import { ArrowDown, ArrowUp, Copy, CornerLeftUp, Link2, Link2Off, MoreVertical, Plus, Trash2, TriangleAlert } from 'lucide-react';
+import { Activity, ArrowDown, ArrowUp, Check, Copy, CornerLeftUp, Link2, Link2Off, MoreVertical, Play, Plus, Trash2, TriangleAlert } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { Input } from '@/components/ui/input';
 import {
@@ -20,8 +21,9 @@ import {
 } from '@/lib/runbook-model';
 import { cellText } from '@/lib/runbook-storage';
 import {
-  cellDate, setCellDate, labelToInputTime, inputTimeToLabel, retimeRow, type RowTimes,
+  cellDate, setCellDate, formatTimeLabel, labelToInputTime, inputTimeToLabel, retimeRow, type RowTimes,
 } from '@/lib/runbook-schedule';
+import { formatDrift, markRow, plannedVsActual, sgtNowLabel } from '@/lib/runbook-live';
 import {
   STATUS_OPTIONS, buildPics, cellToText, getStatus, picsOf, setStatus, textToCell,
 } from '@/lib/runbook-cells';
@@ -40,6 +42,9 @@ interface SectionTableProps {
   searchUsers: (q: string) => Promise<{ accountId: string; displayName: string }[]>;
   onLearnName: (accountId: string, name: string) => void;
   onOpenRich: (r: number, c: number) => void;
+  live?: boolean | undefined;                          // release-night quick actions per row
+  healthApps?: { key: string; label: string }[] | undefined; // Prod sections only: Health Check on a DONE row
+  onHealthCheck?: ((r: number, appKey: string) => void) | undefined;
 }
 
 function MergeToggle({ merged, onToggle, what }: { merged: boolean; onToggle: () => void; what: string }) {
@@ -54,7 +59,7 @@ function MergeToggle({ merged, onToggle, what }: { merged: boolean; onToggle: ()
 }
 
 export const RunbookSectionTable = memo(function RunbookSectionTable({
-  section, times, names, anchorRow, onChange, searchUsers, onLearnName, onOpenRich,
+  section, times, names, anchorRow, onChange, searchUsers, onLearnName, onOpenRich, live, healthApps, onHealthCheck,
 }: SectionTableProps) {
   if (!section.editable) {
     return (
@@ -68,6 +73,28 @@ export const RunbookSectionTable = memo(function RunbookSectionTable({
   const col = (kind: Parameters<typeof colIndex>[1]) => colIndex(section, kind);
   const set = (r: number, c: number, inner: string) => onChange(setCell(section, r, c, inner));
   const shown = (r: number, c: number) => effectiveCell(section, r, c).inner;
+  const drift = plannedVsActual(section, times);
+  const hasLogbook = col('logbook') >= 0;
+  const isDone = (r: number) => col('status') >= 0 && getStatus(shown(r, col('status')))?.text.toUpperCase() === 'DONE';
+
+  // Display only: planned times change only through Reschedule.
+  function driftNote(r: number) {
+    const { late, projected } = drift[r]!;
+    const start = times[r]!.startAbs;
+    if (late !== null) {
+      return (
+        <Hint label="Actual start against the planned start (actual end against planned end if only the end was stamped)">
+          <span className={`text-[10px] leading-tight ${late > 5 ? 'text-warning' : 'text-muted-foreground'}`}>ran {formatDrift(late)}</span>
+        </Hint>
+      );
+    }
+    if (!projected || start === null) return null;
+    return (
+      <Hint label="Projected from the last row that ran. Planned times stay as they are; use Reschedule to move them.">
+        <span className="text-[10px] leading-tight text-muted-foreground">proj. {formatTimeLabel(start + projected)} ({formatDrift(projected)})</span>
+      </Hint>
+    );
+  }
 
   function renderCell(r: number, c: number) {
     const kind = section.columns[c]!.kind;
@@ -98,6 +125,7 @@ export const RunbookSectionTable = memo(function RunbookSectionTable({
               {r > 0 && <MergeToggle what="time" merged={own.sameAsAbove} onToggle={() => onChange(setSameAsAbove(section, r, c, !own.sameAsAbove))} />}
             </div>
             {note && !own.sameAsAbove && <span className="text-[10px] leading-tight text-muted-foreground">{note}</span>}
+            {driftNote(r)}
           </div>
         );
       }
@@ -179,6 +207,7 @@ export const RunbookSectionTable = memo(function RunbookSectionTable({
                 {(c.kind === 'startTime' || c.kind === 'endTime') && <span className="ml-1 font-normal">(auto)</span>}
               </th>
             ))}
+            {live && <th className="border-b px-2 py-1.5 text-left font-semibold">Live</th>}
             <th className="w-8 border-b" aria-label="Row actions" />
           </tr>
         </thead>
@@ -188,6 +217,38 @@ export const RunbookSectionTable = memo(function RunbookSectionTable({
               {section.columns.map((c, ci) => (
                 <td key={ci} className={`border-b px-2 py-1.5 ${c.kind === 'activity' ? 'min-w-[16rem]' : ''}`}>{renderCell(r, ci)}</td>
               ))}
+              {live && (
+                <td className="border-b px-1 py-1.5">
+                  <div className="flex items-center gap-0.5">
+                    <Hint label={hasLogbook ? 'Mark IN PROGRESS and stamp the actual start (SGT, now) in the logbook' : 'Mark IN PROGRESS (no Logbook column to stamp the time in)'}>
+                      <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Start" onClick={() => onChange(markRow(section, r, 'start', sgtNowLabel()))}>
+                        <Play className="h-3.5 w-3.5 text-info" />
+                      </Button>
+                    </Hint>
+                    <Hint label={hasLogbook ? 'Mark DONE and stamp the actual end (SGT, now) in the logbook' : 'Mark DONE (no Logbook column to stamp the time in)'}>
+                      <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Done" onClick={() => onChange(markRow(section, r, 'done', sgtNowLabel()))}>
+                        <Check className="h-3.5 w-3.5 text-success" />
+                      </Button>
+                    </Hint>
+                    {healthApps && onHealthCheck && isDone(r) && (
+                      <DropdownMenu>
+                        <Hint label="Open App Health Check from 1h before this row's actual start to now, then click the release mark for the Release Verdict">
+                          <DropdownMenuTrigger asChild>
+                            <Button size="icon" variant="ghost" className="h-7 w-7" aria-label="Open in App Health Check">
+                              <Activity className="h-3.5 w-3.5 text-primary" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                        </Hint>
+                        <DropdownMenuContent align="end">
+                          {healthApps.length
+                            ? healthApps.map(a => <DropdownMenuItem key={a.key} onClick={() => onHealthCheck(r, a.key)}>{a.label}</DropdownMenuItem>)
+                            : <DropdownMenuItem disabled>Add apps in Settings → Azure</DropdownMenuItem>}
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    )}
+                  </div>
+                </td>
+              )}
               <td className="border-b px-1 py-1.5">
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>

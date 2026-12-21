@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import type { PageSpeedConfiguration, PageSpeedInsightResult, PageSpeedMetrics } from '@shared/types/pageSpeedInsight.types';
-import { absoluteChange, zeroBaseline, zeroBaselineFloor, allRunsFailed, defaultPageSpeedConfiguration, describePageSpeedTestEnvironment, aggregateValues, excessOverTargets, findDegradingRuns, displayPageSpeedAudit, improvementPercent, resultHasError, mapUrlsToPreviousIndexes, realignIndexSet, realignIndexedRecord, realignSlots, type ComparableMetricKey } from './pageSpeedUtils';
+import { absoluteChange, zeroBaseline, zeroBaselineFloor, allRunsFailed, defaultPageSpeedConfiguration, describePageSpeedTestEnvironment, aggregateValues, excessOverTargets, findDegradingRuns, displayPageSpeedAudit, improvementPercent, resultHasError, mapUrlsToPreviousIndexes, realignIndexSet, realignIndexedRecord, realignSlots, runWithConcurrency, type ComparableMetricKey } from './pageSpeedUtils';
 
 const m = (numericValue: number, displayValue = ''): PageSpeedMetrics => ({ numericValue, displayValue, numericUnit: 'millisecond' });
 
@@ -401,5 +401,70 @@ describe('absoluteChange', () => {
     it('is null when either side never measured the metric', () => {
         expect(absoluteChange(undefined, cls(0.001, '0.001'))).toBeNull();
         expect(absoluteChange(cls(0, '0'), { numericValue: 0, displayValue: '', numericUnit: '' })).toBeNull();
+    });
+});
+
+// Results are stored by position against config.urls, so parallel audits must hand each
+// task its own index and finish in any order without moving a result to another URL.
+describe('runWithConcurrency', () => {
+    // A task per item that resolves only when the test says so, so completion order is controlled.
+    const controlled = () => {
+        const release = new Map<string, () => void>();
+        const started: string[] = [];
+        let inFlight = 0;
+        let peak = 0;
+        const task = (item: string) => new Promise<void>(resolve => {
+            started.push(item);
+            peak = Math.max(peak, ++inFlight);
+            release.set(item, () => { inFlight--; resolve(); });
+        });
+        const finish = async (item: string) => { release.get(item)!(); await new Promise(r => setTimeout(r, 0)); };
+        return { task, finish, started, peak: () => peak };
+    };
+
+    it('never runs more than the limit at once and starts items in list order', async () => {
+        const c = controlled();
+        const done = runWithConcurrency(['a', 'b', 'c', 'd', 'e'], 3, s => s, c.task);
+        await new Promise(r => setTimeout(r, 0));
+        expect(c.started).toEqual(['a', 'b', 'c']);
+        await c.finish('b');
+        expect(c.started).toEqual(['a', 'b', 'c', 'd']);
+        for (const s of ['a', 'c', 'd', 'e']) await c.finish(s);
+        await done;
+        expect(c.peak()).toBe(3);
+    });
+
+    it('hands each task its own index whatever order they finish in', async () => {
+        const slots: string[] = [];
+        const delays = [30, 5, 15, 0];
+        await runWithConcurrency(['u0', 'u1', 'u2', 'u3'], 3, s => s, async (url, i) => {
+            await new Promise(r => setTimeout(r, delays[i]));
+            slots[i] = url;
+        });
+        expect(slots).toEqual(['u0', 'u1', 'u2', 'u3']);
+    });
+
+    it('never overlaps two items with the same key', async () => {
+        const c = controlled();
+        const done = runWithConcurrency(['x', 'x', 'y'], 3, s => s, c.task);
+        await new Promise(r => setTimeout(r, 0));
+        expect(c.started).toEqual(['x', 'y']);
+        await c.finish('x');
+        expect(c.started).toEqual(['x', 'y', 'x']);
+        await c.finish('y');
+        await c.finish('x');
+        await done;
+    });
+
+    it('starts nothing new once aborted', async () => {
+        const c = controlled();
+        const controller = new AbortController();
+        const done = runWithConcurrency(['a', 'b', 'c', 'd'], 2, s => s, c.task, controller.signal);
+        await new Promise(r => setTimeout(r, 0));
+        controller.abort();
+        await c.finish('a');
+        await c.finish('b');
+        await done;
+        expect(c.started).toEqual(['a', 'b']);
     });
 });

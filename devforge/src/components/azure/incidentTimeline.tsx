@@ -48,7 +48,7 @@ export interface TimelineInput {
   urMonitors?: UptimeRobotMonitor[] | undefined;
 }
 
-/** Fewest requests a bucket needs before its 5xx rate can start a burst. Mirrors BURST_MIN_REQUESTS in electron/ipc/incident-report.cjs. */
+/** Fewest requests a bucket needs before its 5xx rate can start a burst. Mirrors BURST_MIN_REQUESTS in electron/ipc/incident-report/kql.cjs. */
 export const BURST_MIN_REQUESTS = 20;
 
 const SEVERITY_COLOR: Record<Exclude<AnomalySeverity, 'Info'>, string> = { Critical: UI.error, Warning: UI.warning };

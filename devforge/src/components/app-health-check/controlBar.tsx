@@ -24,6 +24,8 @@ type Props = {
   onFetch: () => void;
   credStatus: 'checking' | 'ok' | 'error';
   credError: string | null;
+  /** Page-level controls (incident mode, compare with, copy link), after Auto reload. */
+  children?: React.ReactNode;
 };
 
 export function ControlBar(props: Props) {
@@ -33,7 +35,7 @@ export function ControlBar(props: Props) {
     granularity, setGranularity,
     autoReload, setAutoReload,
     loading, fetchDisabled, onFetch,
-    credStatus, credError,
+    credStatus, credError, children,
   } = props;
 
   const spanHours = useMemo(() => {
@@ -144,6 +146,8 @@ export function ControlBar(props: Props) {
           Auto reload
         </button>
         </Hint>
+
+        {children}
 
         <Hint label={loading ? 'Fetching metrics from Azure Monitor…' : 'Fetch metrics for the selected apps and time range'}>
         <button

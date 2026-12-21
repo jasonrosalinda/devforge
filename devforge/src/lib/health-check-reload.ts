@@ -5,8 +5,9 @@ import { createHandoff } from './handoff';
 
 /** Absent = today 00:00 → now. */
 export interface HealthCheckRange { startMs: number; endMs: number }
-/** Which apps to show; absent = keep the current selection. */
-export interface HealthCheckReload { range?: HealthCheckRange | undefined; appKeys?: string[] | undefined }
+/** Which apps to show; absent = keep the current selection. `granularity` absent = keep
+ *  the current one. `link` is a raw devforge:// URL, validated by the page (it has Settings). */
+export interface HealthCheckReload { range?: HealthCheckRange | undefined; appKeys?: string[] | undefined; granularity?: string | undefined; link?: string | undefined }
 
 const handoff = createHandoff<HealthCheckReload>();
 

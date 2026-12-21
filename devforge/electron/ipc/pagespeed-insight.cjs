@@ -155,6 +155,21 @@ function renderUrlDetail(url, result) {
     }
     md += mdTable(['Metric', 'Value', 'Status'], cwvRows) + '\n';
 
+    // Real users (CrUX): a 28-day window, so context for the agent, not proof a fix worked.
+    const fd = result.fieldData;
+    if (fd === null) {
+        md += `#### Real Users (CrUX)\n\n_No real-user data: too little traffic for this page and its site._\n\n`;
+    } else if (fd?.metrics) {
+        const rating = { FAST: '🟢 Good', AVERAGE: '🟡 Needs Improvement', SLOW: '🔴 Poor' };
+        const fmt = (k, v) => k === 'CLS' ? v.toFixed(2) : v < 1000 ? `${Math.round(v)} ms` : `${(v / 1000).toFixed(1)} s`;
+        const rows = ['LCP', 'INP', 'CLS', 'FCP', 'TTFB'].filter(k => Number.isFinite(fd.metrics[k]?.p75)).map(k => {
+            const m = fd.metrics[k];
+            return [`**${k}**`, fmt(k, m.p75), rating[m.category] ?? m.category, `${Math.round(m.good * 100)}% / ${Math.round(m.poor * 100)}%`];
+        });
+        md += `#### Real Users (CrUX, last 28 days, p75, ${fd.scope === 'url' ? 'this page' : 'whole site'})\n\n`;
+        md += mdTable(['Metric', 'p75', 'Status', 'Good / Poor visits'], rows) + '\n';
+    }
+
     // LCP Breakdown
     const lcpPhases = result.opportunities?.find(o => o.auditKey === 'lcp-phases');
     if (lcpPhases?.details?.items?.length) {
@@ -508,7 +523,57 @@ const ANALYSIS_FLAGS = [
     ...leanFlags('You analyze web page performance data. Follow the instructions on standard input exactly and output GitHub-flavored Markdown only.'),
 ];
 
+// ─── Saved analyses (History) ─────────────────────────────────────────────────
+// One JSON file in userData. The renderer owns the list (dedupe, cap, config migration);
+// this side only reads and writes it without ever losing what is already on disk.
+
+function historyFilePath() {
+    // Resolved per call: `app` is only an object inside Electron, not under vitest.
+    return path.join(require('electron').app.getPath('userData'), 'pagespeed-history.json');
+}
+
+function readHistoryFile(file) {
+    let raw;
+    try {
+        raw = fs.readFileSync(file, 'utf8');
+    } catch (err) {
+        if (err.code === 'ENOENT') return { success: true, entries: [] };
+        return { success: false, error: `History could not be read: ${err.message}` };
+    }
+    if (!raw.trim()) return { success: true, entries: [] };
+    try {
+        const entries = JSON.parse(raw);
+        if (Array.isArray(entries)) return { success: true, entries };
+    } catch { /* unreadable: moved aside below */ }
+    // Never hand back [] for a file that holds something: the next save would overwrite it.
+    // Keep the bytes beside it for recovery and start an empty history.
+    const recoveredTo = `${file}.corrupt-${Date.now()}`;
+    try {
+        fs.renameSync(file, recoveredTo);
+    } catch (err) {
+        return { success: false, error: `History file is unreadable and could not be moved aside: ${err.message}` };
+    }
+    return { success: true, entries: [], recoveredTo };
+}
+
+function writeHistoryFile(file, entries) {
+    if (!Array.isArray(entries)) return { success: false, error: 'History must be a list of saved analyses.' };
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const tmp = `${file}.tmp`;
+        fs.writeFileSync(tmp, JSON.stringify(entries), 'utf8');
+        // Swap in whole: a crash mid-write leaves the previous file intact.
+        fs.renameSync(tmp, file);
+        return { success: true };
+    } catch (err) {
+        return { success: false, error: `History could not be saved: ${err.message || String(err)}` };
+    }
+}
+
 module.exports = function (mainWindow) {
+    ipcMain.handle('pagespeed-insight:history-read', () => readHistoryFile(historyFilePath()));
+    ipcMain.handle('pagespeed-insight:history-write', (_event, payload) => writeHistoryFile(historyFilePath(), payload?.entries));
+
     ipcMain.handle('pagespeed-insight:analyze', async (event, payload) => {
         try {
             const summary = String(payload?.summary ?? '').trim();
@@ -556,3 +621,5 @@ module.exports = function (mainWindow) {
 
 module.exports._buildAnalysisPrompt = buildAnalysisPrompt;
 module.exports._ANALYSIS_FLAGS = ANALYSIS_FLAGS;
+module.exports._readHistoryFile = readHistoryFile;
+module.exports._writeHistoryFile = writeHistoryFile;

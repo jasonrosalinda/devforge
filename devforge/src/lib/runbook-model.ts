@@ -44,7 +44,7 @@ export interface EditDoc {
 }
 
 let keySeq = 0;
-const nextKey = () => `row-${++keySeq}`;
+export const nextKey = () => `row-${++keySeq}`;
 
 export const emptyCell = (): EditCell => ({ tag: 'td', open: null, inner: '<p />', sameAsAbove: false });
 

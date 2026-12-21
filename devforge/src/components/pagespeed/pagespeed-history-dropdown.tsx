@@ -1,4 +1,4 @@
-import { History, Trash2 } from 'lucide-react';
+import { History, LineChart, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui';
 import { Hint } from "@/components/ui/hint";
 import {
@@ -16,6 +16,7 @@ interface PageSpeedHistoryDropdownProps {
     onSelect: (snapshot: PageSpeedHistorySnapshot) => void;
     onDelete: (id: string) => void;
     onClear: () => void;
+    onTrend: () => void;
     disabled?: boolean;
 }
 
@@ -28,7 +29,7 @@ function summarize(snapshot: PageSpeedHistorySnapshot): string {
     return parts.join(' · ');
 }
 
-export default function PageSpeedHistoryDropdown({ entries, onSelect, onDelete, onClear, disabled }: PageSpeedHistoryDropdownProps) {
+export default function PageSpeedHistoryDropdown({ entries, onSelect, onDelete, onClear, onTrend, disabled }: PageSpeedHistoryDropdownProps) {
     return (
         <DropdownMenu>
             <Hint label={entries.length === 0 ? 'No saved analyses yet - use Save to history after a run' : 'Reopen a saved analysis, config and results included'}>
@@ -72,6 +73,9 @@ export default function PageSpeedHistoryDropdown({ entries, onSelect, onDelete, 
                 {entries.length > 0 && (
                     <>
                         <DropdownMenuSeparator />
+                        <DropdownMenuItem onClick={onTrend}>
+                            <LineChart className="mr-2 h-3.5 w-3.5" /> Trend
+                        </DropdownMenuItem>
                         <DropdownMenuItem
                             onClick={onClear}
                             className="text-destructive focus:text-destructive"

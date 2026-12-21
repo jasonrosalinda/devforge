@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-    MAX_ENTRIES, deleteInvestigation, earlierInvestigations, loadInvestigationHistory, saveInvestigation, type InvestigationHistoryEntry,
+    MAX_ENTRIES, earlierInvestigations, loadInvestigationHistory, loadLegacyHistory, searchInvestigations, withInvestigation, withoutInvestigation,
+    type InvestigationHistoryEntry,
 } from './app-investigation-history';
 
 const entry = (id: string): InvestigationHistoryEntry => ({
@@ -15,34 +16,109 @@ const entry = (id: string): InvestigationHistoryEntry => ({
     meta: { repoRoot: 'C:/r', branch: 'main', head: 'abc', warnings: [] },
 });
 
-describe('app-investigation-history', () => {
-    beforeEach(() => localStorage.clear());
-
-    it('starts empty and survives corrupt storage', () => {
-        expect(loadInvestigationHistory()).toEqual([]);
-        localStorage.setItem('app-investigation:history', '{not json');
-        expect(loadInvestigationHistory()).toEqual([]);
-        localStorage.setItem('app-investigation:history', JSON.stringify([{ id: 1 }, entry('e1')]));
-        expect(loadInvestigationHistory().map(e => e.id)).toEqual(['e1']);
-    });
-
-    it('keeps newest first, replaces the same id and caps the list', () => {
-        for (let i = 0; i < MAX_ENTRIES + 5; i++) saveInvestigation(entry(`e${i}`));
-        let all = loadInvestigationHistory();
+describe('app-investigation-history list', () => {
+    it('keeps newest first, replaces the same id and caps the list at 100', () => {
+        expect(MAX_ENTRIES).toBe(100);
+        let all: InvestigationHistoryEntry[] = [];
+        for (let i = 0; i < MAX_ENTRIES + 5; i++) all = withInvestigation(all, entry(`e${i}`));
         expect(all).toHaveLength(MAX_ENTRIES);
         expect(all[0]!.id).toBe(`e${MAX_ENTRIES + 4}`);
 
-        saveInvestigation({ ...entry('e10'), query: 'updated' });
-        all = loadInvestigationHistory();
+        all = withInvestigation(all, { ...entry('e10'), query: 'updated' });
         expect(all[0]).toMatchObject({ id: 'e10', query: 'updated' });
         expect(all.filter(e => e.id === 'e10')).toHaveLength(1);
     });
 
     it('deletes by id', () => {
-        saveInvestigation(entry('a'));
-        saveInvestigation(entry('b'));
-        expect(deleteInvestigation('a').map(e => e.id)).toEqual(['b']);
-        expect(loadInvestigationHistory().map(e => e.id)).toEqual(['b']);
+        expect(withoutInvestigation([entry('a'), entry('b')], 'a').map(e => e.id)).toEqual(['b']);
+    });
+});
+
+describe('loadInvestigationHistory (userData file, one-time move from localStorage)', () => {
+    const KEY = 'app-investigation:history';
+    let file: unknown[] | null;
+    let saveOk: boolean;
+    const historySave = vi.fn(async (entries: unknown[]) => { if (saveOk) file = entries; return saveOk ? { success: true } : { success: false, error: 'disk full' }; });
+    beforeEach(() => {
+        localStorage.clear();
+        file = null;
+        saveOk = true;
+        historySave.mockClear();
+        vi.stubGlobal('electronAPI', { appInvestigation: { historyLoad: async () => ({ success: true, entries: file }), historySave } });
+    });
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('reads the file and ignores malformed entries, without touching localStorage', async () => {
+        file = [{ id: 1 }, entry('f1')];
+        localStorage.setItem(KEY, JSON.stringify([entry('old')]));
+        expect((await loadInvestigationHistory()).entries.map(e => e.id)).toEqual(['f1']);
+        expect(historySave).not.toHaveBeenCalled();
+    });
+
+    it('moves the old localStorage list into the file once, then clears it', async () => {
+        localStorage.setItem(KEY, JSON.stringify([entry('a'), entry('b')]));
+        const r = await loadInvestigationHistory();
+        expect(r).toEqual({ entries: [entry('a'), entry('b')], error: undefined });
+        expect(file).toEqual([entry('a'), entry('b')]);
+        expect(localStorage.getItem(KEY)).toBeNull();
+        expect((await loadInvestigationHistory()).entries).toHaveLength(2);
+        expect(historySave).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the localStorage list when the move fails, so nothing is lost', async () => {
+        localStorage.setItem(KEY, JSON.stringify([entry('a')]));
+        saveOk = false;
+        const r = await loadInvestigationHistory();
+        expect(r.entries.map(e => e.id)).toEqual(['a']);
+        expect(r.error).toContain('disk full');
+        expect(loadLegacyHistory().map(e => e.id)).toEqual(['a']);
+    });
+
+    it('starts empty with nothing to move, and survives corrupt localStorage', async () => {
+        localStorage.setItem(KEY, '{not json');
+        expect((await loadInvestigationHistory()).entries).toEqual([]);
+        expect(historySave).not.toHaveBeenCalled();
+    });
+
+    it('throws when main cannot read the file, so the page does not overwrite it', async () => {
+        vi.stubGlobal('electronAPI', { appInvestigation: { historyLoad: async () => ({ success: false, error: 'EACCES' }), historySave } });
+        await expect(loadInvestigationHistory()).rejects.toThrow('EACCES');
+    });
+});
+
+describe('searchInvestigations', () => {
+    const report = (summary: string, root: string, extra = '') =>
+        `## Summary\n${summary}\n\n## Evidences\n- pool exhausted\n\n## Code Suspects\n| a | b | \`3f9c2ab\` |\n\n## Root Cause\n${root}\n${extra}\n# RCA Report: x\nredis timeout`;
+    const e = (id: string, appKey: string, question: string, rep: string, query = ''): InvestigationHistoryEntry => ({
+        ...entry(id), query, report: rep, interpretation: { ...entry(id).interpretation, appKey, question },
+    });
+    const list = [
+        e('a', 'prdmeduapp', 'Why did checkout 500?', report('SQL timeouts after the deploy.', '- **Cause:** connection leak')),
+        e('b', 'prdmspapp', 'Why was login slow?', report('Slow login pages.', '- **Cause:** CPU saturation'), 'MSP login crawled at 9am'),
+    ];
+    const label = (k: string) => (k === 'prdmeduapp' ? 'MEDU' : 'MSP');
+    const ids = (q: string) => searchInvestigations(list, q, label).map(x => x.id);
+
+    it('returns everything for an empty query', () => expect(ids('  ')).toEqual(['a', 'b']));
+    it('matches the app key or its label, case-insensitively', () => {
+        expect(ids('medu')).toEqual(['a']);
+        expect(ids('prdmspapp')).toEqual(['b']);
+    });
+    it('matches the question, the description, Summary and Root Cause', () => {
+        expect(ids('checkout')).toEqual(['a']);
+        expect(ids('9am')).toEqual(['b']);
+        expect(ids('sql timeouts')).toEqual(['a']);
+        expect(ids('saturation')).toEqual(['b']);
+    });
+    it('needs every word to match', () => expect(ids('medu saturation')).toEqual([]));
+    it('does not match text outside those sections (Evidences, the RCA part)', () => {
+        expect(ids('exhausted')).toEqual([]);
+        expect(ids('redis')).toEqual([]);
+    });
+    it('matches a cited commit by prefix, and a full SHA finds its short form', () => {
+        expect(ids('3f9c')).toEqual(['a', 'b']);
+        expect(ids('3f9c2ab0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6')).toEqual(['a', 'b']);
+        expect(ids('3f9d')).toEqual([]);
     });
 });
 

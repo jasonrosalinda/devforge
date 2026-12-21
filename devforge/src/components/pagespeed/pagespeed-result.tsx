@@ -10,10 +10,12 @@ import { Button, Toast } from '../ui';
 import { Hint } from '../ui/hint';
 import type { PageSpeedInsightResult, PageSpeedMetrics, PageSpeedConfiguration, PageSpeedInsightResultMessage, PageSpeedOpportunity } from '@shared/types/pageSpeedInsight.types';
 import { Card, CardContent, CardHeader, CardTitle } from '../ui/card';
-import { displayPageSpeedAudit, getPageSpeedInsightResultMessages, aggregatePageSpeedInsightResults, allRunsFailed, improvementPercent, absoluteChange, zeroBaseline, zeroBaselineFloor, excessOverTargets, findDegradingRuns, mapUrlsToPreviousIndexes, describePageSpeedTestEnvironment, realignIndexSet, realignIndexedRecord, realignSlots, resultHasError, type ComparableMetricKey } from '@/lib/pageSpeedUtils';
+import { displayPageSpeedAudit, getPageSpeedInsightResultMessages, aggregatePageSpeedInsightResults, allRunsFailed, improvementPercent, absoluteChange, zeroBaseline, zeroBaselineFloor, excessOverTargets, findDegradingRuns, mapUrlsToPreviousIndexes, describePageSpeedTestEnvironment, realignIndexSet, realignIndexedRecord, realignSlots, resultHasError, runWithConcurrency, type ComparableMetricKey } from '@/lib/pageSpeedUtils';
 import { buildEvidenceDiffSection } from '@/lib/pagespeedEvidenceDiff';
+import { fieldDataSummary } from '@/lib/pageSpeedFieldData';
 import { auditErrorText, cachedAttemptsByRun, describeReauditRun, detectWarmUp, explainSpike, flaggedAfterRuns, isRunFlagged, metricVerdict, nextReauditRun, reauditStallCause, reauditStalled, type MetricVerdict, type MetricVerdictResult, type ReauditRunReport } from '@/lib/pagespeedRunForensics';
 import { RunSpreadStrip } from './run-spread-strip';
+import { FieldDataCard } from './field-data-card';
 import { CopyForTeamsButton } from './copy-for-teams-button';
 import { breakableUrlLink } from '@/lib/teams-html';
 import { teamsCopyHeader, urlLabels } from '@/lib/pagespeed-teams-copy';
@@ -256,6 +258,8 @@ export const PageSpeedResults = React.forwardRef<PageSpeedResultsHandle, PageSpe
     };
 
     const MAX_RETRIES = 2;
+    // URLs audited at once per card. Each URL's own runs stay sequential, 3s apart, inside googleApi.
+    const PARALLEL_URLS = 3;
 
     /**
      * Re-runs an audit until it produces something usable, at most MAX_RETRIES times.
@@ -313,33 +317,25 @@ export const PageSpeedResults = React.forwardRef<PageSpeedResultsHandle, PageSpe
         if (slotKey === '2') setReauditNotice({});
 
         try {
-            const urlQueue: Array<[number, string]> = [...config.urls.entries()];
-
-            const worker = async () => {
-                while (!controller.signal.aborted) {
-                    const next = urlQueue.shift();
-                    if (!next) break;
-                    const [index, url] = next;
-                    try {
-                        const result = await auditWithRetry(url, controller.signal);
-                        setResults(prev => {
-                            const next = [...prev];
-                            next[index] = result;
-                            return next;
-                        });
-                    } catch (error) {
-                        if (error instanceof DOMException && error.name === 'AbortError') return;
-                        console.error(`Audit failed for ${url} after ${MAX_RETRIES} retries:`, error);
-                        setResults(prev => {
-                            const next = [...prev];
-                            next[index] = false;
-                            return next;
-                        });
-                    }
+            // Each result is written at the URL's own index, so the order they finish in never matters.
+            await runWithConcurrency(config.urls, PARALLEL_URLS, url => url, async (url, index) => {
+                try {
+                    const result = await auditWithRetry(url, controller.signal);
+                    setResults(prev => {
+                        const next = [...prev];
+                        next[index] = result;
+                        return next;
+                    });
+                } catch (error) {
+                    if (error instanceof DOMException && error.name === 'AbortError') return;
+                    console.error(`Audit failed for ${url} after ${MAX_RETRIES} retries:`, error);
+                    setResults(prev => {
+                        const next = [...prev];
+                        next[index] = false;
+                        return next;
+                    });
                 }
-            };
-
-            await worker();
+            }, controller.signal);
         } finally {
             setResults(prev => prev.map(slot => (slot === null ? undefined : slot)));
             setTimes(prev => ({ ...prev, end: new Date() }));
@@ -1702,6 +1698,7 @@ export const PageSpeedResults = React.forwardRef<PageSpeedResultsHandle, PageSpe
             '',
             slot(config.beforeLabel, r1, h1),
             slot(config.afterLabel, r2, h2),
+            fieldDataSummary((r2 ?? r1)?.fieldData),
             evidenceSection,
             matchedSection,
             degradingSection,
@@ -2078,6 +2075,9 @@ export const PageSpeedResults = React.forwardRef<PageSpeedResultsHandle, PageSpe
                                             <TableRow className="bg-muted/30">
                                                 <TableCell colSpan={totalColCount} className="p-0">
                                                     <div className="px-4 py-3">
+                                                        {/* Real-user CrUX data: a 28-day window, so the newest side's copy stands for both */}
+                                                        <FieldDataCard fieldData={(showSide2 && result2 ? result2 : result1)?.fieldData} />
+
                                                         {/* Run spread: Before vs After runs on one axis — overlap = noise */}
                                                         {config.comparisonMode && history1 && history2 && showSide1 && showSide2 && (() => {
                                                             const cardKey = `spread-${index}`;

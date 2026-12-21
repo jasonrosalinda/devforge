@@ -826,4 +826,6 @@ export interface IAzureMetricsAPI {
   /** The codes, endpoints and roles behind an active 4xx/5xx remark's peak bucket. */
   fetchStatusBreakdown: (opts: { appKey: string; site: 'fe' | 'api'; cls: '4xx' | '5xx'; config?: unknown; startIso: string; endIso: string }) => Promise<StatusBreakdownResult>
   onPartial?: (cb: (data: { key: string; result: AppMetrics }) => void) => (() => void)
+  /** How long each source (Metrics, App Insights, detectors, Releases) took for one app and window. */
+  onTiming?: (cb: (data: { appKey: string; customStart?: string | null; customEnd?: string | null; source: string; ms: number; cached: boolean }) => void) => (() => void)
 }

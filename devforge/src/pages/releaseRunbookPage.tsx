@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  BookOpen, CalendarClock, ExternalLink, FilePlus2, FileStack, Loader2, Save, TriangleAlert, X,
+  BookOpen, CalendarClock, ExternalLink, FilePlus2, FileStack, History, Loader2, Radio, Save, TriangleAlert, X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { PageHeader } from '@/components/layout/page-header';
@@ -30,6 +30,12 @@ import { applySchedule, defaultAnchor, rowSchedule, shiftRunbook, shiftTitleDate
 import { blankRunbookStorage, picsOf, resetForTemplate } from '@/lib/runbook-cells';
 import { diffRunbook, type RunbookChange } from '@/lib/runbook-diff';
 import { cellText } from '@/lib/runbook-storage';
+import { lintRunbook } from '@/lib/runbook-lint';
+import {
+  buildDraft, canRestore, clearDraft, draftKey, loadDraft, restoreDraft, saveDraft, type RunbookDraft,
+} from '@/lib/runbook-draft';
+import { healthCheckRange, rowActual } from '@/lib/runbook-live';
+import { openHealthCheck } from '@/lib/health-check-open';
 
 const TEMPLATE_HIST_KEY = 'runbook-editor:template-urls';
 const TEMPLATE_PREFIX = '[Template] ';
@@ -98,11 +104,20 @@ export default function ReleaseRunbookPage() {
   const [pendingDiscard, setPendingDiscard] = useState<(() => void) | null>(null);
   const dirtyRef = useRef(false);
   dirtyRef.current = dirty;
+  const [live, setLive] = useState(false);
+  // A kept draft for the page just opened: offered once (usable: same version as loaded).
+  const [draftOffer, setDraftOffer] = useState<{ key: string; draft: RunbookDraft; usable: boolean } | null>(null);
+  const [newDraft, setNewDraft] = useState<RunbookDraft | null>(null); // the unsaved new runbook, offered on the start screen
+  const draftWarned = useRef(false);
+  // Pasted screenshots a restored draft references but couldn't keep: the cell points at a file never uploaded.
+  const [missingShots, setMissingShots] = useState<string[]>([]);
 
   useEffect(() => {
     setRunbookHistory(loadUrlHistory(RUNBOOK_URL_HISTORY_KEY));
     setTemplateHistory(loadUrlHistory(TEMPLATE_HIST_KEY));
   }, []);
+
+  useEffect(() => { if (!doc) setNewDraft(loadDraft(draftKey(null))); }, [doc]);
 
   const learnName = useCallback((id: string, name: string) => {
     setNames(m => (m.get(id) === name ? m : new Map(m).set(id, name)));
@@ -113,12 +128,20 @@ export default function ReleaseRunbookPage() {
     return res?.ok ? res.users ?? [] : [];
   }, [api, creds]);
 
+  const lookupNames = useCallback(async (next: EditDoc) => {
+    const ids = mentionedIds(next);
+    if (!ids.length) return;
+    const res = await api?.lookupUsers({ ...creds, accountIds: ids });
+    if (res?.ok) setNames(m => { const n = new Map(m); res.users?.forEach(u => n.set(u.accountId, u.displayName)); return n; });
+  }, [api, creds]);
+
   const startEditing = useCallback(async (next: EditDoc, nextTitle: string, nextTarget: Target, base: EditDoc | null) => {
     const a = defaultAnchor(next);
     setDoc(next);
     taskIdRef.current = maxTaskId(next.storage);
     previewCache.current.clear();
     setPending(new Map());
+    setMissingShots([]);
     setOriginal(base);
     setTitle(nextTitle);
     setOriginalTitle(base ? nextTitle : '');
@@ -127,12 +150,8 @@ export default function ReleaseRunbookPage() {
     setStartDate(a?.at.slice(0, 10) ?? todayYmd());
     setStartTime(a?.at.slice(11, 16) ?? '18:00');
     setDirty(base === null);
-    const ids = mentionedIds(next);
-    if (ids.length) {
-      const res = await api?.lookupUsers({ ...creds, accountIds: ids });
-      if (res?.ok) setNames(m => { const n = new Map(m); res.users?.forEach(u => n.set(u.accountId, u.displayName)); return n; });
-    }
-  }, [api, creds]);
+    await lookupNames(next);
+  }, [lookupNames]);
 
   const fetchPage = useCallback(async (url: string) => {
     const res = await api?.getPage({ ...creds, pageUrl: url });
@@ -158,6 +177,10 @@ export default function ReleaseRunbookPage() {
     try {
       const { res, parsed } = await fetchPage(url);
       setRunbookHistory(pushUrlHistory(RUNBOOK_URL_HISTORY_KEY, res.url || url));
+      // Offered before the editor shows, so autosave can't overwrite the kept draft first.
+      const key = draftKey(res.url || url);
+      const kept = loadDraft(key);
+      if (kept) setDraftOffer({ key, draft: kept, usable: canRestore(kept, res.version ?? 1) });
       await startEditing(parsed, res.title ?? '', {
         kind: 'existing', pageId: res.pageId!, version: res.version ?? 1, url: res.url || url,
         spaceKey: res.spaceKey ?? '', parentId: res.parentId ?? '',
@@ -202,6 +225,72 @@ export default function ReleaseRunbookPage() {
       setDirty(false);
       setLostEdits(null);
     });
+  }
+
+  // ── Local drafts: unsaved edits survive a closed tab or a crash; never sent to Confluence by themselves.
+  const currentDraftKey = target ? draftKey(target.kind === 'existing' ? target.url : null) : null;
+
+  useEffect(() => {
+    if (!dirty || !doc || !target || !currentDraftKey || draftOffer) return;
+    const id = window.setTimeout(() => {
+      const ok = saveDraft(currentDraftKey, buildDraft({
+        doc, base: original, title,
+        baseVersion: target.kind === 'existing' ? target.version : null,
+        newPage: target.kind === 'new'
+          ? { spaceKey: target.spaceKey, parentId: target.parentId, from: target.from, sourcePageId: target.sourcePageId }
+          : undefined,
+        shots: referencedImages(serializeRunbookDoc(doc)).filter(f => pending.has(f) || missingShots.includes(f)),
+      }));
+      if (!ok && !draftWarned.current) {
+        draftWarned.current = true;
+        toast.warning('Could not keep a local draft', { description: 'Local storage is full. Your edits are still in the editor: save them to Confluence.' });
+      }
+    }, 1500);
+    return () => window.clearTimeout(id);
+  }, [dirty, doc, title, target, original, pending, missingShots, currentDraftKey, draftOffer]);
+
+  function warnMissingShots(d: RunbookDraft) {
+    setMissingShots(d.shots);
+    if (!d.shots.length) return;
+    toast.warning(`${d.shots.length} pasted screenshot${d.shots.length === 1 ? ' was' : 's were'} not kept`, {
+      description: `Delete ${d.shots.length === 1 ? 'it' : 'them'} from the cell and paste again before saving: ${d.shots.join(', ')}. Review & save lists any left.`, duration: 15000,
+    });
+  }
+
+  // The kept draft of the page just opened, put back on top of that same version.
+  function restoreOffered() {
+    if (!draftOffer) return;
+    const { draft } = draftOffer;
+    const restored = restoreDraft(draft, original);
+    const a = defaultAnchor(restored);
+    setDoc(restored);
+    setTitle(draft.title);
+    setAnchor(a ? { section: a.section, row: a.row } : null);
+    if (a) { setStartDate(a.at.slice(0, 10)); setStartTime(a.at.slice(11, 16)); }
+    taskIdRef.current = Math.max(taskIdRef.current, maxTaskId(serializeRunbookDoc(restored)));
+    setDirty(true);
+    setDraftOffer(null);
+    warnMissingShots(draft);
+    void lookupNames(restored);
+  }
+
+  // A stale draft (the page was saved since) can't be restored safely: list its edits to redo.
+  function discardOffered() {
+    if (!draftOffer) return;
+    const { key, draft, usable } = draftOffer;
+    if (!usable) {
+      const base = parseRunbookStorage(draft.doc.storage);
+      setLostEdits(diffRunbook(base, restoreDraft(draft, base)));
+    }
+    clearDraft(key);
+    setDraftOffer(null);
+  }
+
+  async function restoreNewDraft(d: RunbookDraft) {
+    const restored = restoreDraft(d, null);
+    await startEditing(restored, d.title, { kind: 'new', ...(d.newPage ?? { spaceKey: '', parentId: '', from: 'blank', sourcePageId: '' }) }, null);
+    taskIdRef.current = Math.max(taskIdRef.current, maxTaskId(serializeRunbookDoc(restored)));
+    warnMissingShots(d);
   }
 
   // Where existing screenshots live: the page being edited, or the template a new page came from.
@@ -303,6 +392,25 @@ export default function ReleaseRunbookPage() {
 
   const finalDoc = useMemo(() => (doc ? applySchedule(doc).doc : null), [doc]);
   const changes = useMemo(() => (finalDoc && original ? diffRunbook(original, finalDoc) : null), [finalDoc, original]);
+  const warnings = useMemo(() => {
+    if (!finalDoc || (dialog !== 'save' && dialog !== 'create')) return undefined;
+    const referenced = referencedImages(serializeRunbookDoc(finalDoc));
+    const lost = missingShots.filter(f => referenced.includes(f) && !pending.has(f))
+      .map(f => ({ section: 'Screenshots', row: null, message: `${f} wasn't kept with the draft. Delete it from the cell and paste it again.` }));
+    return [...lintRunbook(finalDoc), ...lost];
+  }, [finalDoc, dialog, missingShots, pending]);
+  const healthApps = useMemo(
+    () => settings.azure.apps.map(a => ({ key: a.name, label: a.platformName || a.name })),
+    [settings.azure.apps],
+  );
+
+  // Live mode: App Health Check for a finished Prod row, from 1h before its actual start to now.
+  function openRowHealth(si: number, r: number, appKey: string) {
+    const sec = doc?.sections[si];
+    const t = times[si]?.[r];
+    if (!sec || !t) return;
+    openHealthCheck({ range: healthCheckRange(t, rowActual(sec, r)), appKeys: [appKey] });
+  }
   const screenshotCounts = useMemo(() => {
     if (!finalDoc) return undefined;
     const names = referencedImages(serializeRunbookDoc(finalDoc));
@@ -349,6 +457,7 @@ export default function ReleaseRunbookPage() {
         toast.success(`Saved version ${res.version}`, { description: title });
         setDialog(null);
         setDirty(false);
+        clearDraft(draftKey(target.url));
         setPending(new Map());
         await loadExisting(target.url);
         return;
@@ -376,6 +485,7 @@ export default function ReleaseRunbookPage() {
       }
       toast.success('Runbook created', { description: dialogTitle.trim() });
       setDirty(false);
+      clearDraft(draftKey(null));
       if (res.url) {
         setOpenUrl(res.url);
         await loadExisting(res.url);
@@ -392,6 +502,7 @@ export default function ReleaseRunbookPage() {
     setLostEdits(changes);
     setDialog(null);
     setDirty(false);
+    clearDraft(draftKey(target.url)); // the edits to redo are listed instead
     await loadExisting(target.url);
   }
 
@@ -414,6 +525,17 @@ export default function ReleaseRunbookPage() {
         <div className="flex items-start gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-xs text-destructive">
           <TriangleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span>{error}</span>
+        </div>
+      )}
+
+      {!doc && newDraft && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg border border-info/40 bg-info/10 px-3 py-2.5 text-xs">
+          <History className="h-3.5 w-3.5 shrink-0 text-info" />
+          <span className="flex-1">
+            Unsaved new runbook “{newDraft.title}”, kept {new Date(newDraft.at).toLocaleString()}. Starting another new runbook replaces it.
+          </span>
+          <Button size="sm" className="h-7 text-xs" disabled={blocked} onClick={() => void restoreNewDraft(newDraft)}>Restore</Button>
+          <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => { clearDraft(draftKey(null)); setNewDraft(null); }}>Discard</Button>
         </div>
       )}
 
@@ -464,6 +586,11 @@ export default function ReleaseRunbookPage() {
               ) : (
                 <span className="text-xs text-muted-foreground">New page · from {target.from}</span>
               )}
+              <Hint label="Release night: per-row Start / Done set the status and stamp the actual time (SGT) in the logbook. Save as usual with Review & save.">
+                <Button size="sm" variant={live ? 'default' : 'outline'} className="h-8 gap-1.5 text-xs" aria-pressed={live} onClick={() => setLive(l => !l)}>
+                  <Radio className="h-3.5 w-3.5" /> Live
+                </Button>
+              </Hint>
               <Hint label="Create a template page from this runbook (statuses TODO, logbooks emptied)">
                 <Button size="sm" variant="outline" className="h-8 gap-1.5 text-xs" disabled={blocked} onClick={() => openDialog('template')}>
                   <FileStack className="h-3.5 w-3.5" /> Save as template…
@@ -541,6 +668,8 @@ export default function ReleaseRunbookPage() {
                 searchUsers={searchUsers}
                 onLearnName={learnName}
                 onOpenRich={(r, c) => setRich({ section: i, row: r, col: c })}
+                live={live}
+                {...(/^prod\b/i.test(section.heading) ? { healthApps, onHealthCheck: (r: number, key: string) => openRowHealth(i, r, key) } : {})}
               />
             </div>
           ))}
@@ -559,10 +688,37 @@ export default function ReleaseRunbookPage() {
             <AlertDialogCancel>Keep editing</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-              onClick={() => { const run = pendingDiscard; setPendingDiscard(null); setDirty(false); run?.(); }}
+              onClick={() => {
+                const run = pendingDiscard;
+                setPendingDiscard(null);
+                setDirty(false);
+                if (currentDraftKey) clearDraft(currentDraftKey);
+                run?.();
+              }}
             >
               Discard
             </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* No dismiss: Esc would re-enable autosave and the next edit would overwrite the kept
+          draft, so only Restore or Discard closes it. */}
+      <AlertDialog open={draftOffer !== null}>
+        <AlertDialogContent onEscapeKeyDown={e => e.preventDefault()}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>{draftOffer?.usable ? 'Restore unsaved edits?' : 'Your unsaved draft is out of date'}</AlertDialogTitle>
+            <AlertDialogDescription>
+              {draftOffer && (draftOffer.usable
+                ? `devForge kept your unsaved edits to “${draftOffer.draft.title}” from ${new Date(draftOffer.draft.at).toLocaleString()}. Restore puts them back in the editor; nothing is written to Confluence until you Review & save.`
+                : `Your draft from ${new Date(draftOffer.draft.at).toLocaleString()} was made on version ${draftOffer.draft.baseVersion}, and the page has been saved since. Restoring it would overwrite that save, so it is discarded and its edits are listed for you to redo.`)}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={discardOffered}>
+              {draftOffer?.usable ? 'Discard draft' : 'Discard and list my edits'}
+            </AlertDialogCancel>
+            {draftOffer?.usable && <AlertDialogAction onClick={restoreOffered}>Restore</AlertDialogAction>}
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
@@ -593,6 +749,7 @@ export default function ReleaseRunbookPage() {
 
       <SaveReviewDialog
         screenshots={screenshotCounts}
+        warnings={warnings}
         open={dialog !== null}
         heading={dialog === 'save' ? 'Save to Confluence' : dialog === 'template' ? 'Save as template' : 'Create runbook page'}
         target={dialog === 'save' && target?.kind === 'existing'

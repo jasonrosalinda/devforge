@@ -203,7 +203,7 @@ function guardKql(kql) {
 // ─── Running ─────────────────────────────────────────────────────────────────
 
 /**
- * One query against App Insights. Unlike makeRunQuery in azure-metrics.cjs this keeps
+ * One query against App Insights. Unlike makeRunQuery in azure-metrics/app-details.cjs this keeps
  * the column types — the renderer needs them to pick a chart.
  */
 // Off for Ask Telemetry (a query runs exactly as the engineer wrote it); on for App Investigation's follow-ups.

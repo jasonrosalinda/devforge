@@ -9,7 +9,7 @@ const {
     guardQuery, parseSgt, buildInterpretPrompt, parseInterpretation, normalizeInterpretation,
     buildGitSeedArgs, gatherGitSeed, resolveDeployedRef, liveRelease, formatReleases, formatChanges, buildInvestigationPrompt, resolveCitation, resolveRepoRoot, isGithubUrl, incidentOpts,
     HEADINGS, FINDINGS_HEADINGS, DIRECTIVE, INTERPRET_FLAGS, OUT_OF_SCOPE_PHRASE, MAX_WINDOW_MS, writeAttachments, MAX_IMAGES,
-    capAzureReport, API_REPORT_LINES, AZURE_REPORT_LINES, deployedWorktree, buildCodeMap, locateMentioned, cleanUptimeIncidents, uptimePeriod, checkCitations, citationWarning, cleanEarlier, cleanEpisodes, sectionOf, parseFollowUps, vetFollowUp, followUpResults, revisePrompt, FOLLOW_UP_INSTRUCTION,
+    capAzureReport, API_REPORT_LINES, AZURE_REPORT_LINES, deployedWorktree, buildCodeMap, locateMentioned, cleanUptimeIncidents, uptimePeriod, checkCitations, citationWarning, unbackedHypotheses, hypothesisWarning, telemetryHit, rememberTelemetry, TELEMETRY_TTL_MS, TELEMETRY_CACHE_MAX, readHistory, writeHistory, HISTORY_MAX, cleanEarlier, cleanEpisodes, sectionOf, parseFollowUps, vetFollowUp, followUpResults, revisePrompt, FOLLOW_UP_INSTRUCTION,
 } = require('./app-investigation.cjs').__test__;
 const { stripReportPreamble, FILE_READ_AGENT_FLAGS } = require('./claude-cli.cjs');
 
@@ -1224,6 +1224,199 @@ describe('follow-up queries', () => {
         expect(runClaudeCli.mock.calls[0][0].promptBody).not.toContain('FOLLOW-UP QUERIES');
         expect(runKql).not.toHaveBeenCalled();
         expect(off.success).toBe(true);
+        fs.rmSync(base, { recursive: true, force: true });
+    });
+});
+
+// ─── Root Cause hypotheses that cite nothing ──────────────────────────────────
+
+describe('unbackedHypotheses', () => {
+    const report = (rootCause) => `## Summary\nx\n\n## Evidences\n- **14:05 SGT · API:** 5xx 12%\n\n## Root Cause\n${rootCause}\n\n## Recommended Fix\n1. y\n\n# RCA Report: z\n- **Cause:** nothing at all`;
+
+    it('flags a hypothesis with no time, figure, verified citation or screenshot, and only that one', () => {
+        const r = report([
+            '1. **Cause:** The SQL pool ran dry.',
+            '   - **Evidence:** 5xx at 12% from 14:05 SGT; `src/Db.cs:40`.',
+            '   - **Confidence:** High.',
+            '2. **Cause:** A transient Azure platform event.',
+            '   - **Evidence:** No direct signal; inferred from the shape of the outage.',
+            '   - **Confidence:** Low — a platform health check from 2 sources would raise it.',
+        ].join('\n'));
+        expect(unbackedHypotheses(r, [])).toEqual([{ rank: 2, cause: 'A transient Azure platform event.' }]);
+    });
+
+    it('does not read the next hypothesis\'s bold heading as a figure', () => {
+        const r = report([
+            '**1. Pool exhaustion**',
+            '- **Cause:** The pool ran dry.',
+            '- **Evidence:** inferred.',
+            '- **Confidence:** Low.',
+            '',
+            '**Hypothesis 2 — Platform blip**',
+            '- **Cause:** A platform event.',
+            '- **Evidence:** 5xx at 12% from 14:05 SGT.',
+        ].join('\n'));
+        expect(unbackedHypotheses(r, [])).toEqual([{ rank: 1, cause: 'The pool ran dry.' }]);
+    });
+
+    it('accepts a verified path:line or commit, but not one the citation check rejected', () => {
+        const block = (cite) => report(`- **Cause:** A leak in the cache.\n- **Evidence:** see ${cite}.\n- **Confidence:** Medium.`);
+        expect(unbackedHypotheses(block('`src/Cache.cs:12`'), [])).toEqual([]);
+        expect(unbackedHypotheses(block('`abc1234`'), [])).toEqual([]);
+        expect(unbackedHypotheses(block('`src/Cache.cs:12`'), [{ cite: '`src/Cache.cs:12`', reason: 'file not found' }])).toHaveLength(1);
+        expect(unbackedHypotheses(block('`abc1234`'), [{ cite: '`abc1234`', reason: 'commit not in the repository' }])).toHaveLength(1);
+    });
+
+    it('counts a time, a figure or the screenshot, but not a rank marker, a status class or the Confidence line', () => {
+        const one = (evidence, confidence = 'Low.') => unbackedHypotheses(report(`### Hypothesis 1\n- **Cause:** Cache stampede.\n- **Evidence:** ${evidence}\n- **Confidence:** ${confidence}`), []);
+        expect(one('the burst at 20:15 in Evidences')).toEqual([]);
+        expect(one('p95 rose to 4.2 s')).toEqual([]);
+        expect(one('the attached screenshot shows the error page')).toEqual([]);
+        expect(one('the 5xx burst in the API')).toHaveLength(1);
+        expect(one('the burst in the API', 'Low; 3 more days of data would raise it')).toHaveLength(1);
+    });
+
+    it('handles one-line blocks without dropping Cause and Evidence with the Confidence', () => {
+        const r = report('1. **Cause:** Pool ran dry. **Evidence:** 47 SQL timeouts. **Confidence:** High.');
+        expect(unbackedHypotheses(r, [])).toEqual([]);
+    });
+
+    it('never flags an admitted gap, a Root Cause without Cause blocks, or the RCA part', () => {
+        expect(unbackedHypotheses(report('- **Cause:** Platform. **Insufficient evidence in this repository.**\n- **Confidence:** Low.'), [])).toEqual([]);
+        expect(unbackedHypotheses(report('The cause is unclear from what we have.'), [])).toEqual([]);
+        expect(unbackedHypotheses('## Summary\nx', [])).toEqual([]);
+    });
+
+    it('builds one warning naming each hypothesis', () => {
+        expect(hypothesisWarning([])).toBeNull();
+        const w = hypothesisWarning([{ rank: 2, cause: 'Platform blip.' }, { rank: 3, cause: '' }]);
+        expect(w.code).toBe('UNBACKED_HYPOTHESES');
+        expect(w.message).toMatch(/^Not backed by the evidence above: hypothesis 2 \(“Platform blip\.”\); hypothesis 3\. They cite/);
+    });
+});
+
+// ─── Telemetry reuse between runs of the same window ──────────────────────────
+
+describe('telemetry cache', () => {
+    it('hits inside 30 minutes only, and caps how many collections it keeps', () => {
+        const cache = new Map();
+        rememberTelemetry(cache, 'k', { data: 1 }, 1000);
+        expect(telemetryHit(cache, 'k', 1000 + TELEMETRY_TTL_MS - 1)?.collected).toEqual({ data: 1 });
+        expect(telemetryHit(cache, 'other', 1000)).toBeNull();
+        expect(telemetryHit(cache, 'k', 1000 + TELEMETRY_TTL_MS)).toBeNull();
+        expect(cache.size).toBe(0);
+        for (let n = 0; n < TELEMETRY_CACHE_MAX + 2; n++) rememberTelemetry(cache, `k${n}`, {}, 2000);
+        expect([...cache.keys()]).toEqual(Array.from({ length: TELEMETRY_CACHE_MAX }, (_, n) => `k${n + 2}`));
+    });
+
+    it('a re-run of the same app and window reuses telemetry; another window, a refresh or 30 minutes fetch it again', async () => {
+        const { execFileSync } = require('child_process');
+        const base = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-cache-'));
+        const dir = path.join(base, 'medu');
+        fs.mkdirSync(dir);
+        const env = { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t' };
+        execFileSync('git', ['init', '-q', '-b', 'release/2026.12'], { cwd: dir, env });
+        fs.writeFileSync(path.join(dir, 'App.cs'), 'x');
+        execFileSync('git', ['add', '.'], { cwd: dir, env });
+        execFileSync('git', ['commit', '-q', '-m', 'r'], { cwd: dir, env });
+        const handlers = {};
+        require.cache[require.resolve('electron')] = {
+            exports: { ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } }, dialog: {}, shell: { openExternal: vi.fn() } },
+        };
+        let clock = Date.UTC(2026, 11, 21, 6, 0); // 14:00 SGT
+        const collect = vi.fn(async () => ({ data: { episodes: ['port'] }, hasAppInsights: true }));
+        const generate = vi.fn(() => '## Report');
+        const loadReleases = vi.fn(async () => null);
+        require('./app-investigation.cjs')(null, {
+            runClaudeCli: vi.fn(async () => ({ text: '## Summary\nok', meta: {} })), repoCacheDir: path.join(base, 'cache'),
+            loadReleases, now: () => clock, incidentReport: { _collectIncident: collect, _generateMarkdown: generate },
+        });
+        const endMs = Date.now() - 3600000; // in the past, so main does not clamp it to "now" per run
+        const run = (extra = {}, startMs = endMs - 3600000) => handlers['app-investigation:run']({ sender: { isDestroyed: () => false, send: vi.fn() } }, {
+            query: 'MEDU 500s', config: { subscriptionId: 'sub', apps: APPS }, repoPath: dir,
+            interpretation: { appKey: 'prdmeduapp', target: 'app', startMs, endMs, category: 'errors', question: 'q?' }, ...extra,
+        });
+        const episode = { startT: 'a', endT: 'b', peakSeverity: 'Critical', bucketCount: 2, metricsInvolved: ['cpu'], peakValues: {}, incidentType: 'x' };
+
+        const first = await run({ episodes: [episode] });
+        expect(first.meta.telemetryReusedAt).toBeUndefined();
+        clock += 10 * 60000;
+        const second = await run({ query: 'why was MEDU down' });
+        expect(collect).toHaveBeenCalledTimes(1);
+        expect(second.meta.telemetryReusedAt).toBe(clock - 10 * 60000);
+        // The first run's page episodes went into its own report only, not into the cached collection.
+        expect(generate.mock.calls[1][0].data.episodes).toEqual(['port']);
+        // Releases (the deployed commit) are read fresh every run.
+        expect(loadReleases).toHaveBeenCalledTimes(2);
+
+        await run({}, endMs - 7200000);
+        expect(collect).toHaveBeenCalledTimes(2);
+        const refreshed = await run({ refreshTelemetry: true });
+        expect(collect).toHaveBeenCalledTimes(3);
+        expect(refreshed.meta.telemetryReusedAt).toBeUndefined();
+        clock += 31 * 60000;
+        await run();
+        expect(collect).toHaveBeenCalledTimes(4);
+
+        // An App Insights id looked up in Azure (none in Settings) whose token failed is not kept.
+        clock += 31 * 60000;
+        collect.mockImplementation(async () => ({ data: {}, hasAppInsights: false, aiIds: { fe: 'looked-up', api: null }, aiTokenOk: false }));
+        await run();
+        await run();
+        expect(collect).toHaveBeenCalledTimes(6);
+
+        execFileSync('git', ['worktree', 'prune'], { cwd: dir });
+        fs.rmSync(base, { recursive: true, force: true });
+    });
+});
+
+// ─── Recent investigations file ───────────────────────────────────────────────
+
+describe('history file', () => {
+    const e = (id) => ({ id, report: '## Summary', interpretation: { appKey: 'a' } });
+
+    it('is null before it exists, keeps valid entries up to 100, and reads a corrupt file as empty', () => {
+        const base = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-hist-'));
+        const file = path.join(base, 'sub', 'history.json');
+        expect(readHistory(file)).toBeNull();
+        writeHistory(file, [e('a'), { id: 2 }, ...Array.from({ length: HISTORY_MAX + 3 }, (_, n) => e(`n${n}`))]);
+        const read = readHistory(file);
+        expect(read).toHaveLength(HISTORY_MAX);
+        expect(read[0]).toEqual(e('a'));
+        expect(fs.existsSync(`${file}.tmp`)).toBe(false);
+        expect(() => writeHistory(file, 'nope')).toThrow();
+        expect(readHistory(file)).toHaveLength(HISTORY_MAX);
+        fs.writeFileSync(file, '{oops');
+        expect(readHistory(file)).toEqual([]);
+        // The unreadable list is kept aside, not overwritten by the next save.
+        const aside = fs.readdirSync(path.dirname(file)).filter(n => n.startsWith('history.json.corrupt-'));
+        expect(aside).toHaveLength(1);
+        expect(fs.readFileSync(path.join(path.dirname(file), aside[0]), 'utf8')).toBe('{oops');
+        fs.rmSync(base, { recursive: true, force: true });
+    });
+
+    it('reports a file it cannot read as a failure, so the page does not save over it', async () => {
+        const base = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-hist-'));
+        const handlers = {};
+        require.cache[require.resolve('electron')] = {
+            exports: { ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } }, dialog: {}, shell: { openExternal: vi.fn() } },
+        };
+        require('./app-investigation.cjs')(null, { historyFile: base }); // a folder: exists, but reading it throws
+        expect((await handlers['app-investigation:history-load']()).success).toBe(false);
+        fs.rmSync(base, { recursive: true, force: true });
+    });
+
+    it('is served over IPC from the injected path', async () => {
+        const base = fs.mkdtempSync(path.join(os.tmpdir(), 'inv-hist-'));
+        const handlers = {};
+        require.cache[require.resolve('electron')] = {
+            exports: { ipcMain: { handle: (ch, fn) => { handlers[ch] = fn; } }, dialog: {}, shell: { openExternal: vi.fn() } },
+        };
+        require('./app-investigation.cjs')(null, { historyFile: path.join(base, 'h.json') });
+        expect(await handlers['app-investigation:history-load']()).toEqual({ success: true, entries: null });
+        expect(await handlers['app-investigation:history-save']({}, [e('x')])).toEqual({ success: true });
+        expect(await handlers['app-investigation:history-load']()).toEqual({ success: true, entries: [e('x')] });
+        expect((await handlers['app-investigation:history-save']({}, null)).success).toBe(false);
         fs.rmSync(base, { recursive: true, force: true });
     });
 });

@@ -20,7 +20,10 @@ import {
     type LegacyConfig,
     migrateConfig,
     slimForStorage,
+    MAX_ENTRIES,
 } from "@/lib/pagespeed-history";
+import { PageSpeedTrendDialog } from "@/components/pagespeed/pagespeed-trend-dialog";
+import { isElectron } from "@/lib/environment";
 import { useSettings } from "@/context/settings-context";
 import { useSettingsUi } from "@/context/settings-ui-context";
 import { Button, Toast } from "@/components/ui";
@@ -44,7 +47,7 @@ const serializeTimes = (t: { start: Date | null; end: Date | null }): Serialized
 const toStrategySnapshot = (r: ResultsBundle): StrategySnapshot => ({
     // Drop `null` (loading) and coerce `undefined` to null for stable JSON round-tripping.
     // slimForStorage sheds the per-resource detail of runs nothing reads back, which is
-    // what kept pushing snapshots past the localStorage quota.
+    // most of a snapshot's bytes (it once pushed History past the localStorage quota).
     results1: r.results1.map(s => slimForStorage(s == null ? null : s)) as SerializedAuditSlot[],
     results2: r.results2.map(s => slimForStorage(s == null ? null : s)) as SerializedAuditSlot[],
     times1: serializeTimes(r.times1),
@@ -87,7 +90,21 @@ export default function PageSpeedResultPage() {
     const [exportingInsights, setExportingInsights] = useState(false);
 
     const toast = Toast();
-    const [history, setHistory] = useState<PageSpeedHistorySnapshot[]>(() => loadHistory());
+    const [history, setHistory] = useState<PageSpeedHistorySnapshot[]>([]);
+    const [trendOpen, setTrendOpen] = useState(false);
+    // History is a file in the main process now, so it arrives a moment after mount.
+    // Save/Delete re-read the file themselves, so nothing is built from this empty start.
+    useEffect(() => {
+        if (!isElectron()) return; // browser dev mode: no History file, and no need to say so on every visit
+        loadHistory().then(
+            ({ entries, recoveredTo }) => {
+                setHistory(entries);
+                if (recoveredTo) toast.warning(`The History file could not be read and was moved to ${recoveredTo}. Starting with an empty history.`);
+            },
+            err => toast.error(err instanceof Error ? err.message : 'History could not be loaded'),
+        );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
     const [restoredConfig, setRestoredConfig] = useState<PageSpeedConfiguration | undefined>(undefined);
     const [restoreToken, setRestoreToken] = useState(0);
 
@@ -254,11 +271,11 @@ export default function PageSpeedResultPage() {
         };
     };
 
-    const saveToHistory = () => {
+    const saveToHistory = async () => {
         const snapshot = buildSnapshot();
         if (!snapshot) return;
-        const { entries, error } = saveSnapshot(snapshot);
-        setHistory(entries);
+        const { entries, error } = await saveSnapshot(snapshot);
+        if (entries) setHistory(entries);
         if (error) toast.error(error);
         else toast.success('Analysis saved to history');
     };
@@ -354,8 +371,9 @@ export default function PageSpeedResultPage() {
         toast.info('Restored analysis from ' + new Date(snapshot.savedAt).toLocaleString());
     };
 
-    const onDeleteHistory = (id: string) => setHistory(deleteSnapshot(id));
-    const onClearHistory = () => { clearHistory(); setHistory([]); };
+    const historyFailed = (err: unknown) => toast.error(err instanceof Error ? err.message : String(err));
+    const onDeleteHistory = (id: string) => { deleteSnapshot(id).then(setHistory, historyFailed); };
+    const onClearHistory = () => { clearHistory().then(() => setHistory([]), historyFailed); };
 
     // Excel-style Desktop+Mobile comparison table: individual runs as rows, then an
     // averaged row, then a %-improvement row per metric pair — mirrors a pasted Excel sheet.
@@ -601,13 +619,15 @@ export default function PageSpeedResultPage() {
                     onSelect={restoreFromHistory}
                     onDelete={onDeleteHistory}
                     onClear={onClearHistory}
+                    onTrend={() => setTrendOpen(true)}
                     disabled={isAuditing}
                 />
+                <PageSpeedTrendDialog open={trendOpen} onOpenChange={setTrendOpen} entries={history} />
                 <PageSpeedConfig configHasChanged={onConfigChanged} isAuditing={isAuditing} value={restoredConfig} restoreToken={restoreToken} />
             </div>
             <Card className="my-4">
                 <div className="flex items-center justify-between gap-2 px-6 pt-6">
-                    <Hint label="Keep this run in the History list on this machine — the last 25 are kept">
+                    <Hint label={`Keep this run in the History list on this machine — the last ${MAX_ENTRIES} are kept`}>
                         <Button variant="outline" onClick={saveToHistory} disabled={isAuditing || !hasResults}>
                             <Save className="mr-1 h-4 w-4" />Save to history
                         </Button>

@@ -15,6 +15,7 @@ import {
 import type { MetricSeries } from '@shared/types/azureMetrics.types';
 import { CHART_COLORS, INSTANCE_PALETTE, PERF_COLORS, UI } from '@/lib/chart-colors';
 import { ReleaseMarkers } from './releaseMarkers';
+import { alignBaseline, bucketStepMs, maxOf, sumCount } from '@/lib/health-check-baseline';
 
 // Re-exported so the dashboard sections can keep importing the palettes from the
 // chart module they already depend on; `@/lib/chart-colors` is the definition.
@@ -58,6 +59,8 @@ interface CombinedChartProps {
   syncId?: string | undefined;
   loading?: boolean;
   height?: number;
+  /** The same window earlier ("yesterday"), drawn faint and dashed under CPU / memory max. */
+  baseline?: { label: string; offsetMs: number; cpu: MetricSeries; memory: MetricSeries } | null | undefined;
 }
 
 
@@ -446,9 +449,12 @@ export function EndpointSeriesChart({
 export function EndpointPerfChart({
   rows, binLabel, height = 170, syncId, msFormatter,
   okColor = PERF_COLORS.ok, fourXxColor = PERF_COLORS.fourXx, fiveXxColor = PERF_COLORS.fiveXx, lineColor = PERF_COLORS.line,
-  segmentLabels, showFourXx = true, countNoun = 'Requests',
+  segmentLabels, showFourXx = true, countNoun = 'Requests', baseline,
 }: {
   rows: Array<{ t: string; ok: number; c4: number; c5: number; count: number; avgMs: number; p95: number }>;
+  /** The same window earlier: its 5xx per bucket (1-minute App Insights counts, summed into
+   *  this chart's buckets), drawn as a faint dashed line on the count axis. */
+  baseline?: { label: string; offsetMs: number; failed: Array<{ t: string; count: number }> | null | undefined } | null | undefined;
   binLabel?: string | null | undefined;
   /** Renames the stacked segments. A dependency has one failure class, not two, so it
    *  passes { ok: 'succeeded', c5: 'failed' } instead of the 4xx / 5xx split. */
@@ -488,6 +494,12 @@ export function EndpointPerfChart({
     ? new Date(rows[rows.length - 1]!.t).getTime() - new Date(rows[0]!.t).getTime()
     : 0;
   const per = binLabel ? ` / ${binLabel}` : '';
+  const base5 = baseline?.failed?.length
+    ? alignBaseline(rows.map(r => r.t), baseline.failed, baseline.offsetMs, bucketStepMs(rows), sumCount)
+    : null;
+  const data: Array<typeof rows[number] & { base5xx?: number }> = base5
+    ? rows.map((r, i) => (base5[i] != null ? { ...r, base5xx: base5[i]! } : r))
+    : rows;
 
   /**
    * Written out rather than left to the default tooltip so Requests can lead and the
@@ -498,7 +510,7 @@ export function EndpointPerfChart({
    */
   const PerfTooltip = ({ active, payload, label }: {
     active?: boolean;
-    payload?: Array<{ payload?: typeof rows[number] }>;
+    payload?: Array<{ payload?: typeof data[number] }>;
     label?: string | number;
   }) => {
     const row = active ? payload?.[0]?.payload : undefined;
@@ -524,6 +536,7 @@ export function EndpointPerfChart({
             bucket, whereas an absent line reads as "not measured". */}
         {showFourXx && line(segmentLabels?.c4 ?? '4xx', `${row.c4.toLocaleString()} (${fmtPct(row.c4, row.count)})`, row.c4 ? fourXxColor : UI.textDim, true)}
         {line(segmentLabels?.c5 ?? '5xx', `${row.c5.toLocaleString()} (${fmtPct(row.c5, row.count)})`, row.c5 ? fiveXxColor : UI.textDim, true)}
+        {row.base5xx != null && baseline && line(`5xx ${baseline.label}`, row.base5xx.toLocaleString(), UI.textDim, true)}
         <div style={{ borderTop: `1px solid ${UI.border}`, margin: '4px 0' }} />
         {line('P95', fmtMs(row.p95), lineColor)}
         {line('Average', fmtMs(row.avgMs), lineColor)}
@@ -533,7 +546,7 @@ export function EndpointPerfChart({
 
   return (
     <ResponsiveContainer width="100%" height={height} debounce={100}>
-      <ComposedChart data={rows} {...syncProps(syncId)} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
+      <ComposedChart data={data} {...syncProps(syncId)} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
         <XAxis
           dataKey="t"
           tickFormatter={(v: string) => formatTick(v, spanMs)}
@@ -564,6 +577,7 @@ export function EndpointPerfChart({
         <Bar yAxisId="count" dataKey="ok" name="ok" stackId="outcome" fill={okColor}     isAnimationActive={false} />
         {showFourXx && <Bar yAxisId="count" dataKey="c4" name="c4" stackId="outcome" fill={fourXxColor} isAnimationActive={false} />}
         <Bar yAxisId="count" dataKey="c5" name="c5" stackId="outcome" fill={fiveXxColor} isAnimationActive={false} />
+        {base5 && <Line yAxisId="count" type="monotone" dataKey="base5xx" name="base5xx" stroke={fiveXxColor} strokeOpacity={0.5} strokeWidth={1.2} strokeDasharray="8 4" dot={false} connectNulls={false} isAnimationActive={false} />}
         <Line yAxisId="ms" type="monotone" dataKey="avgMs" name="avgMs" stroke={lineColor} strokeWidth={1.2} strokeDasharray="3 3" dot={false} connectNulls={false} isAnimationActive={false} />
         <Line yAxisId="ms" type="monotone" dataKey="p95"   name="p95"   stroke={lineColor} strokeWidth={1.8} dot={false} connectNulls={false} isAnimationActive={false} />
       </ComposedChart>
@@ -684,7 +698,7 @@ export function CombinedChart({
   downtimeIntervals = [], urDowntimeIntervals = [], availabilitySeries,
   instanceHealthSeries, apiInstanceHealthSeries,
   hiddenMetrics = new Set<string>(), syncId,
-  loading = false, height = 200,
+  loading = false, height = 200, baseline,
 }: CombinedChartProps) {
   if (loading) {
     return (
@@ -740,6 +754,11 @@ export function CombinedChart({
   const hasDbCpu = dbCpuMap.size > 0;
   const hasDbMem = dbMemMap.size > 0;
 
+  const times = cpu.series.map(p => p.t);
+  const stepMs = bucketStepMs(cpu.series);
+  const baseCpu = baseline ? alignBaseline(times, baseline.cpu.series, baseline.offsetMs, stepMs, maxOf('m')) : null;
+  const baseMem = baseline ? alignBaseline(times, baseline.memory.series, baseline.offsetMs, stepMs, maxOf('m')) : null;
+
   const merged = cpu.series.map((p, i) => {
     const row: Record<string, number | string> = {
       t: p.t,
@@ -748,6 +767,9 @@ export function CombinedChart({
       memAvg: memory.series[i]?.v ?? 0,
       memMax: memory.series[i]?.m ?? 0,
     };
+    const bc = baseCpu?.[i], bm = baseMem?.[i];
+    if (bc != null) row.baseCpuMax = bc;
+    if (bm != null) row.baseMemMax = bm;
     const av = availabilitySeries?.[i]?.v;
     if (av != null) row.avail = av;
     const dc = dbCpuMap.get(p.t);
@@ -864,6 +886,13 @@ export function CombinedChart({
             <Area type="monotone" dataKey="memAvg" name="Mem Avg" stroke={CHART_COLORS.memAvg} fill="none" strokeWidth={1} strokeDasharray="3 3" dot={false} isAnimationActive={false} />
             <Area type="monotone" dataKey="memMax" name="Mem Max" stroke={CHART_COLORS.memMax} fill="url(#gMemMax)" strokeWidth={2} dot={false} isAnimationActive={false} />
           </>
+        )}
+        {/* Faint and long-dashed, so it reads as a reference under the live lines, not as another metric. */}
+        {baseCpu && !hiddenMetrics.has('cpu') && (
+          <Area type="monotone" dataKey="baseCpuMax" name={`CPU Max (${baseline!.label})`} stroke={CHART_COLORS.cpuMax} strokeOpacity={0.45} fill="none" strokeWidth={1.2} strokeDasharray="8 4" dot={false} connectNulls={false} isAnimationActive={false} />
+        )}
+        {baseMem && !hiddenMetrics.has('memory') && (
+          <Area type="monotone" dataKey="baseMemMax" name={`Mem Max (${baseline!.label})`} stroke={CHART_COLORS.memMax} strokeOpacity={0.45} fill="none" strokeWidth={1.2} strokeDasharray="8 4" dot={false} connectNulls={false} isAnimationActive={false} />
         )}
         {hasAvail && (
           <Area type="monotone" dataKey="avail" name="Availability" stroke={CHART_COLORS.avail} fill="url(#gAvail)" strokeWidth={2} dot={false} connectNulls={false} isAnimationActive={false} />

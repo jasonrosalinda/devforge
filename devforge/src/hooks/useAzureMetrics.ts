@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { toast } from 'sonner';
 import type { AppMetrics, CrashResult, EndpointDependency, EndpointPerfPoint, EndpointStatusCode, ReleaseResult, RestartResult } from '@shared/types/azureMetrics.types';
 import type { AzureSettings } from '@/types/settings.types';
+import { applyTiming, type SourceTimings } from '@/lib/source-timings';
 
 type CredStatus = 'checking' | 'ok' | 'error';
 
@@ -54,6 +55,8 @@ interface UseAzureMetrics {
   releases: Record<string, { fe: ReleaseResult | null; api: ReleaseResult | null }>;
   fetchAppReleases: (appKey: string, range: string, config: AzureSettings, customStart?: string, customEnd?: string) => Promise<void>;
   recheckCredential: () => Promise<void>;
+  /** How long each data source took per app, for the window on screen. */
+  timings: SourceTimings;
 }
 
 export function useAzureMetrics(): UseAzureMetrics {
@@ -118,6 +121,12 @@ export function useAzureMetrics(): UseAzureMetrics {
     });
     return unsub;
   }, []);
+
+  // Per-source load times for the cards' footers. Only the window on screen counts: a
+  // Release Verdict or App Investigation fetch times its own window.
+  const [timings, setTimings] = useState<SourceTimings>({});
+  const windowRef = useRef<{ start?: string | undefined; end?: string | undefined }>({});
+  useEffect(() => window.electronAPI.azureMetrics.onTiming?.(e => setTimings(prev => applyTiming(prev, e, windowRef.current))), []);
 
   // Unlike SNAT, this is NOT deferred to the section opening: the restart summary is a
   // headline figure — the process died N times — and a row that reads '—' until clicked
@@ -214,6 +223,8 @@ export function useAzureMetrics(): UseAzureMetrics {
     const fetchId = ++fetchIdRef.current;
     setLoading(true);
     setMetrics({});
+    windowRef.current = { start: customStart, end: customEnd };
+    setTimings({});
     setDetailsLoading({});
     setDetailsLoaded({});
     setSnatLoading({});
@@ -312,5 +323,5 @@ export function useAzureMetrics(): UseAzureMetrics {
     }
   }, []);
 
-  return { credStatus, credError, metrics, loading, detailsLoading, detailsLoaded, fetchMetrics, fetchAppDetails, snatLoading, snatLoaded, fetchAppSnat, restartsLoading, restarts, fetchAppRestarts, crashesLoading, crashes, fetchAppCrashes, releasesLoading, releases, fetchAppReleases, endpointDeps, fetchEndpointDeps, recheckCredential };
+  return { timings, credStatus, credError, metrics, loading, detailsLoading, detailsLoaded, fetchMetrics, fetchAppDetails, snatLoading, snatLoaded, fetchAppSnat, restartsLoading, restarts, fetchAppRestarts, crashesLoading, crashes, fetchAppCrashes, releasesLoading, releases, fetchAppReleases, endpointDeps, fetchEndpointDeps, recheckCredential };
 }

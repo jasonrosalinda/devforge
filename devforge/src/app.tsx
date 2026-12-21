@@ -12,8 +12,9 @@ import { cn } from "@/lib/utils";
 
 import { requestHealthCheckReload } from "@/lib/health-check-reload";
 import { onOpenInvestigation } from "@/lib/investigation-request";
+import { onOpenHealthCheck } from "@/lib/health-check-open";
 
-import { APP_INVESTIGATION_PAGE, HEALTH_CHECK_PAGE, HOME_PAGE, TELEMETRY_PAGE, findPage, pages, renderPage } from "./routes/page-routes";
+import { APP_INVESTIGATION_PAGE, HEALTH_CHECK_PAGE, HOME_PAGE, PAGESPEED_PAGE, TELEMETRY_PAGE, findPage, pages, renderPage } from "./routes/page-routes";
 import { AppHeader } from "./components/layout/app-header";
 import { AppSidebar } from "./components/layout/app-sidebar";
 import { CommandPalette } from "./components/layout/command-palette";
@@ -44,14 +45,32 @@ export default function App() {
   useEffect(() => window.electronAPI?.backgroundMonitor?.onOpenPage(target => {
     if (target === 'telemetry') {
       openPage(TELEMETRY_PAGE);
+    } else if (target === 'pagespeed') {
+      openPage(PAGESPEED_PAGE);
     } else {
       requestHealthCheckReload();
       openPage(HEALTH_CHECK_PAGE);
     }
   }), [openPage]);
 
+  // A devforge://health-check link: the page validates it against Settings before fetching.
+  useEffect(() => {
+    const api = window.electronAPI?.deepLink;
+    if (!api) return;
+    const openLink = (url: string | null) => {
+      if (!url) return;
+      requestHealthCheckReload({ link: url });
+      openPage(HEALTH_CHECK_PAGE);
+    };
+    void api.take().then(openLink);
+    return api.onOpen(openLink);
+  }, [openPage]);
+
   // "Investigate" on an App Health Check card; the page itself picks up the request.
   useEffect(() => onOpenInvestigation(() => openPage(APP_INVESTIGATION_PAGE)), [openPage]);
+
+  // "Health Check" on a finished Prod row in Release Runbook's live mode.
+  useEffect(() => onOpenHealthCheck(() => openPage(HEALTH_CHECK_PAGE)), [openPage]);
 
   useEffect(() => {
     if (!focusPanelRef.current) return;

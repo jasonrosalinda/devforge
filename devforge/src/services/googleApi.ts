@@ -1,5 +1,5 @@
 import type { PageSpeedErrorResponse, PageSpeedApiResponse, PageSpeedStrategy, PageSpeedInsightResult, PageSpeedConfiguration } from "@shared/types/pageSpeedInsight.types";
-import { buildErrorPageSpeedInsightResult, parseToPageSpeedInsightResult } from "@shared/utils/pageSpeedAuditParser";
+import { buildErrorPageSpeedInsightResult, parseFieldData, parseToPageSpeedInsightResult } from "@shared/utils/pageSpeedAuditParser";
 import { aggregatePageSpeedInsightResults } from "@/lib/pageSpeedUtils";
 import { formatMs } from "@shared/utils/formatingHelper";
 
@@ -80,6 +80,7 @@ class GoogleApiService {
               screenHeight: data.lighthouseResult?.configSettings?.screenEmulation?.height,
               deviceScaleFactor: data.lighthouseResult?.configSettings?.screenEmulation?.deviceScaleFactor,
             },
+            fieldData: parseFieldData(data.loadingExperience, data.originLoadingExperience),
           }
         );
         results.push(result);

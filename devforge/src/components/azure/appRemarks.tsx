@@ -165,7 +165,7 @@ function severityFromLastBad(
  * own grain rather than requiring an exact timestamp match on `t`.
  *
  * `failedRequestsSeries` (5xx) is fetched at a fixed 1-minute KQL bin regardless
- * of the selected range's granularity (electron/ipc/azure-metrics.cjs), while
+ * of the selected range's granularity (electron/ipc/azure-metrics/), while
  * `requestsSeries`/`http4xxSeries` use the range's actual bucket width — so on
  * anything coarser than 1 minute an exact-`t` join drops almost every 5xx point,
  * and the rare coincidental match compares one minute of errors against a much

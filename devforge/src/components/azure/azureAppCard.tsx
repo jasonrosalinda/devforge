@@ -41,12 +41,15 @@ import { useUptimeRobotMonitor } from '@/hooks/useUptimeRobotMonitor';
 import { useIpReputation } from '@/hooks/useIpReputation';
 import { isIpAddress } from './users';
 import { UI, PERF_COLORS, resolveCssColor } from '@/lib/chart-colors';
+import { HEALTH_BLOCKS, type HealthBlockKey } from './healthBlocks';
+import { formatSourceTimings, type SourceTiming } from '@/lib/source-timings';
+import type { CardBaseline } from '@/lib/health-check-baseline';
 
 
 // ─── Exception tabs: Unclassified / Timeout / Socket / OOM ───────────────────
 
 // Three mutually exclusive buckets — see SOCKET_MATCH / TIMEOUT_ONLY_MATCH /
-// GENERIC_MATCH in electron/ipc/azure-metrics.cjs. Counts sum to the row total.
+// GENERIC_MATCH in electron/ipc/azure-metrics/request-insights.cjs. Counts sum to the row total.
 const EXC_TABS = [
   // 'generic' is the internal key, matching GENERIC_MATCH / errorTypesGeneric in
   // the query layer; the label says what it means to a reader.
@@ -896,6 +899,12 @@ interface AzureAppCardProps {
   uptimeRobotMonitorIds?: string[] | undefined;
   rangeStart?: string | undefined;
   rangeEnd?: string | undefined;
+  /** Blocks the page hides on every card (incident mode, a devforge:// link), on top of the card's own choice. */
+  hiddenBlocks?: ReadonlySet<HealthBlockKey> | undefined;
+  /** How long each data source took for this card (main-process timings). */
+  timings?: Record<string, SourceTiming> | undefined;
+  /** "Compare with": the same window a day or a week earlier, drawn faintly under CPU / memory and 5xx. */
+  baseline?: CardBaseline | null | undefined;
 }
 
 
@@ -915,7 +924,7 @@ const TEAMS_CHART_WIDTH = 1180;
  */
 export const AzureAppCard = React.memo(AzureAppCardInner);
 
-function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, detailsLoaded = false, onRequestDetails, snatLoading = false, onRequestSnat, restartsLoading = false, restarts, apiRestarts, onRequestRestarts, crashesLoading = false, crashes, apiCrashes, onRequestCrashes, releasesLoading = false, releases, apiReleases, endpointDeps = {}, onRequestEndpointDeps, azureSettings, uptimeRobotApiKey, uptimeRobotMonitorIds, rangeStart, rangeEnd }: AzureAppCardProps) {
+function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, detailsLoaded = false, onRequestDetails, snatLoading = false, onRequestSnat, restartsLoading = false, restarts, apiRestarts, onRequestRestarts, crashesLoading = false, crashes, apiCrashes, onRequestCrashes, releasesLoading = false, releases, apiReleases, endpointDeps = {}, onRequestEndpointDeps, azureSettings, uptimeRobotApiKey, uptimeRobotMonitorIds, rangeStart, rangeEnd, hiddenBlocks, timings, baseline }: AzureAppCardProps) {
   const { elementRef: cardRef, isCopying } = useCopyElementAsImage<HTMLDivElement>({
     // No timestamp here: the hook appends its own, and Date.now() in a prop gave the
     // copy callback a new identity on every single render.
@@ -923,7 +932,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
     backgroundColor: UI.background,
   });
 
-  const { monitors: urMonitors, loading: urLoading, error: urError } = useUptimeRobotMonitor(uptimeRobotApiKey, uptimeRobotMonitorIds, rangeStart, rangeEnd);
+  const { monitors: urMonitors, loading: urLoading, error: urError, ms: urMs } = useUptimeRobotMonitor(uptimeRobotApiKey, uptimeRobotMonitorIds, rangeStart, rangeEnd);
   // High-frequency bursts plus the (frontend) Users row's top clients. The Users row shows
   // the same reputation badges, and the hook only resolves addresses it is given — seeding
   // it from bursts alone left every top-client row permanently unbadged. API top clients
@@ -987,14 +996,23 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
   const [cardCollapsed, setCardCollapsed] = useState(false);
   const [verdictTarget, setVerdictTarget] = useState<ReleaseVerdictTarget | null>(null);
   const [fiveXxTarget, setFiveXxTarget] = useState<FiveXxTarget | null>(null);
-  const [visibleBlocks, setVisibleBlocks] = useState({
-    remarks: true, cpu: true, memory: true, database: true, users: true, pageload: true, ga: true,
-    exceptions: true, instances: true, uptimerobot: true, snat: true,
-    restarts: true, crashes: true, performance: true, anomaly: true,
-    frontend: true, api: true, timeline: true,
-  });
-  const toggleBlock = (key: keyof typeof visibleBlocks) =>
-    setVisibleBlocks(prev => ({ ...prev, [key]: !prev[key] }));
+  // The card's own Blocks choice; the page's mask (incident mode, a link) hides on top of it,
+  // so dropping the mask brings back exactly what the card showed before.
+  const [ownBlocks, setOwnBlocks] = useState(
+    () => Object.fromEntries(HEALTH_BLOCKS.map(b => [b.key, true])) as Record<HealthBlockKey, boolean>);
+  const visibleBlocks = useMemo(() => (hiddenBlocks?.size
+    ? Object.fromEntries(HEALTH_BLOCKS.map(b => [b.key, ownBlocks[b.key] && !hiddenBlocks.has(b.key)])) as Record<HealthBlockKey, boolean>
+    : ownBlocks), [ownBlocks, hiddenBlocks]);
+  const toggleBlock = (key: HealthBlockKey) =>
+    setOwnBlocks(prev => ({ ...prev, [key]: !prev[key] }));
+  // "Compare with", split per chart: CPU / memory, then each site's 5xx.
+  // Memory only when the units agree: either side can fall back from % to working set in MB.
+  const chartBaseline = useMemo(() => baseline && {
+    label: baseline.label, offsetMs: baseline.offsetMs, cpu: baseline.metrics.cpu,
+    memory: baseline.metrics.memUnit === metrics.memUnit ? baseline.metrics.memory : { avg: 0, max: 0, p99: 0, series: [] },
+  }, [baseline, metrics.memUnit]);
+  const feBaseline = useMemo(() => baseline && { label: baseline.label, offsetMs: baseline.offsetMs, failed: baseline.metrics.failedRequestsSeries }, [baseline]);
+  const apiBaseline = useMemo(() => baseline && { label: baseline.label, offsetMs: baseline.offsetMs, failed: baseline.metrics.apiFailedRequestsSeries }, [baseline]);
   const [selectedErrType, setSelectedErrType] = useState<string | null>(null);
   const [errAPIExpanded, setErrAPIExpanded] = useState(false);
   const [selectedErrAPIType, setSelectedErrAPIType] = useState<string | null>(null);
@@ -1840,30 +1858,13 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
             <DropdownMenuContent align="end" className="w-44" data-html2canvas-ignore="true">
               <DropdownMenuLabel className="text-xs">Visible blocks</DropdownMenuLabel>
               <DropdownMenuSeparator />
-              {([
-                { key: 'remarks',      label: 'Remarks' },
-                { key: 'cpu',          label: 'CPU' },
-                { key: 'memory',       label: 'Memory' },
-                { key: 'database',     label: 'Database' },
-                { key: 'users',        label: 'Users' },
-                { key: 'pageload',     label: 'Page Load' },
-                { key: 'ga',           label: 'Google Analytics' },
-                { key: 'performance',  label: 'Performance' },
-                { key: 'exceptions',   label: 'Exceptions' },
-                { key: 'instances',    label: 'Instances' },
-                { key: 'uptimerobot',  label: 'UptimeRobot' },
-                { key: 'snat',         label: 'SNAT Ports' },
-                { key: 'restarts',     label: 'Restarts' },
-                { key: 'crashes',      label: 'Crash Monitoring' },
-                { key: 'anomaly',      label: 'Anomaly Detection' },
-                { key: 'timeline',     label: 'Incident Timeline' },
-                { key: 'frontend',     label: 'Frontend' },
-                { key: 'api',          label: 'API' },
-              ] as const).map(({ key, label }) => (
+              {HEALTH_BLOCKS.map(({ key, label }) => (
                 <DropdownMenuCheckboxItem
                   key={key}
                   className="text-xs"
                   checked={visibleBlocks[key]}
+                  // Hidden for every card by incident mode or a link; turn that off to choose here.
+                  disabled={hiddenBlocks?.has(key) ?? false}
                   onCheckedChange={() => toggleBlock(key)}
                 >{label}</DropdownMenuCheckboxItem>
               ))}
@@ -1940,6 +1941,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
           apiInstanceHealthSeries: null,
           hiddenMetrics,
           loading: false,
+          baseline: chartBaseline,
         } as const;
         // The CPU / Memory / DB figures live here rather than in the table below:
         // they belong to the lines directly above them, and clicking one drops
@@ -2420,6 +2422,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
             )}
             {visibleBlocks.anomaly && (
               <AnomalyDetectionRow
+                appKey={appKey}
                 metrics={metrics}
                 expanded={anomalyExpanded}
                 onToggle={() => setAnomalyExpanded(v => !v)}
@@ -2481,6 +2484,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
                 error={metrics.requestInsights?.error}
                 unavailableMessage={detailsLoaded && !metrics.requestInsights ? 'Requires App Insights Application ID in settings' : undefined}
                 captureTag="fe"
+                baseline={feBaseline}
               />
             )}
             {visibleBlocks.performance && metrics.appInsightsConfigured && (
@@ -2657,6 +2661,7 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
                   loading={detailsLoading && !detailsLoaded}
                   error={metrics.apiRequestInsights?.error}
                   captureTag="api"
+                  baseline={apiBaseline}
                 />
               )}
               {visibleBlocks.performance && apiHasInsights && (
@@ -2826,6 +2831,18 @@ function AzureAppCardInner({ appKey, metrics, loading, detailsLoading = false, d
           </div>
         </div>
       )}
+
+      {(() => {
+        const text = formatSourceTimings(urMs != null ? { ...timings, UptimeRobot: { ms: urMs, cached: false } } : timings);
+        return text && (
+          // Kept out of Copy for Teams: it is about devForge's fetch, not the app.
+          <Hint className="block" label="How long each data source took for this card, slowest first. A cached source was served from devForge's 2-minute cache.">
+            <div className="px-4 pb-2 text-[10px] text-muted-foreground tabular-nums" data-html2canvas-ignore="true">
+              Loaded: {text}
+            </div>
+          </Hint>
+        );
+      })()}
 
       </>
       )}

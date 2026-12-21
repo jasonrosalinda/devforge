@@ -16,7 +16,7 @@ export type ReportKind = 'rca' | 'investigation';
  * section rather than failing.
  */
 /** Where a background-monitor click lands. */
-export type MonitorOpenTarget = 'health-check' | 'telemetry';
+export type MonitorOpenTarget = 'health-check' | 'telemetry' | 'pagespeed';
 
 export interface IncidentPayload {
     startMs: number;
@@ -123,6 +123,13 @@ export interface IElectronAPI {
     // Azure Monitor Metrics  (new)
     azureMetrics: IAzureMetricsAPI;
 
+    // devforge:// links (see electron/ipc/deep-link.cjs). `take` returns the link that
+    // launched the app, once; `onOpen` gets the ones clicked while it runs.
+    deepLink?: {
+        take(): Promise<string | null>;
+        onOpen(cb: (url: string) => void): () => void;
+    };
+
     // Service Scorecard — one date range's averages, 5xx counts and cost per configured app
     serviceKpi: IServiceKpiAPI;
 
@@ -151,6 +158,9 @@ export interface IElectronAPI {
 
     // PageSpeed AI Insights
     pagespeedInsight: {
+        // Saved analyses (History). `recoveredTo`: an unreadable file was moved there and history started empty.
+        historyRead: () => Promise<{ success: boolean; entries?: unknown[]; recoveredTo?: string; error?: string }>;
+        historyWrite: (payload: { entries: unknown[] }) => Promise<{ success: boolean; error?: string }>;
         generate: (payload: {
             desktop?: { results1: unknown[]; results2: unknown[]; config: unknown; auditStart: Date | null; auditEnd: Date | null } | undefined;
             mobile?:  { results1: unknown[]; results2: unknown[]; config: unknown; auditStart: Date | null; auditEnd: Date | null } | undefined;

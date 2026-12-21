@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import type React from 'react';
 import {
     AlertTriangle, BookOpen, Check, Cloud, FileCode2, FileDown, FileText, FileType2, FolderGit2, FolderOpen, GitBranch, GitCommitHorizontal, ImagePlus,
-    Loader2, Search, Settings2, ShieldAlert, Share2, Sparkles, Trash2, Wrench, X,
+    Loader2, RefreshCw, Search, Settings2, ShieldAlert, Share2, Sparkles, Trash2, Wrench, X,
 } from 'lucide-react';
 import type { InvestigationCategory, InvestigationProgress } from '@shared/types/app-investigation.types';
 import useAppInvestigation from '@/hooks/useAppInvestigation';
@@ -12,7 +12,8 @@ import { useSettingsUi } from '@/context/settings-ui-context';
 import { isElectron } from '@/lib/environment';
 import { citationRoot, parseCitation } from '@/lib/safe-markdown';
 import {
-    deleteInvestigation, earlierInvestigations, loadInvestigationHistory, metaOf, saveInvestigation, type InvestigationHistoryEntry,
+    earlierInvestigations, loadInvestigationHistory, metaOf, persistInvestigations, searchInvestigations, withInvestigation, withoutInvestigation,
+    type InvestigationHistoryEntry,
 } from '@/lib/app-investigation-history';
 import { newRunId, splitInvestigationReport } from '@/lib/rca-report';
 import type { AzureAppEntry, AzureSettings } from '@/types/settings.types';
@@ -86,6 +87,8 @@ const hasSeparateApiRepo = (app: AzureAppEntry | undefined) => !!app?.apiSourceP
 
 export default function AppInvestigation() {
     const toast = Toast();
+    const toastRef = useRef(toast);
+    toastRef.current = toast;
     const { settings } = useSettings();
     const { openSettings } = useSettingsUi();
     const apps = settings.azure.apps;
@@ -129,7 +132,25 @@ export default function AppInvestigation() {
         document.addEventListener('paste', onPaste);
         return () => document.removeEventListener('paste', onPaste);
     }, []);
-    const [history, setHistory] = useState<InvestigationHistoryEntry[]>(loadInvestigationHistory);
+    const [history, setHistory] = useState<InvestigationHistoryEntry[]>([]);
+    const [historyQuery, setHistoryQuery] = useState('');
+    // Saving waits for a successful load, so a failed read never overwrites the stored list.
+    const historyLoaded = useRef(false);
+    useEffect(() => {
+        if (!isElectron()) return;
+        loadInvestigationHistory()
+            .then(({ entries, error }) => {
+                historyLoaded.current = true;
+                setHistory(entries);
+                if (error) toastRef.current.error(error);
+            })
+            .catch((e: Error) => toastRef.current.error(e.message));
+    }, []);
+    const saveHistory = (entries: InvestigationHistoryEntry[]) => {
+        setHistory(entries);
+        if (!historyLoaded.current) { toast.error('Recent investigations could not be read, so this change is not saved.'); return; }
+        void persistInvestigations(entries).then(error => { if (error) toastRef.current.error(error); });
+    };
     // A per-person preference, so plain localStorage; a blocked store just means "off".
     const [followUp, setFollowUp] = useState<boolean>(() => { try { return localStorage.getItem(FOLLOW_UP_KEY) === '1'; } catch { return false; } });
     const setFollowUpPref = (on: boolean) => {
@@ -226,14 +247,13 @@ export default function AppInvestigation() {
     // "Investigate" on an App Health Check card: interpret its question; the engineer reviews it and runs.
     const doAskRef = useRef(doAsk);
     doAskRef.current = doAsk;
-    const toastRef = useRef(toast);
-    toastRef.current = toast;
     useEffect(() => onInvestigationRequest(req => {
         if (!doAskRef.current(req.query, req)) toastRef.current.error('An investigation is already running here. Cancel it or wait, then click Investigate again.');
     }), []);
 
     const starting = useRef(false);
-    const doRun = async () => {
+    /** @param refreshTelemetry fetch Azure telemetry again instead of reusing a recent run's. */
+    const doRun = async (refreshTelemetry = false) => {
         if (!i || !repoPath || starting.current) return;
         starting.current = true;
         try {
@@ -245,6 +265,9 @@ export default function AppInvestigation() {
             // The charts' data has usually loaded while the interpretation was reviewed; its
             // episodes go to the agent so it reads the anomalies the charts show.
             const charted = await Promise.race([telemetry.ready(), new Promise<null>(r => setTimeout(() => r(null), CHART_WAIT_MS))]);
+            // A new run is a new history entry, also when it re-runs a finished or restored one.
+            // Cleared in the same tick run() leaves 'done', so the old report is not saved again.
+            setCurrentId(null);
             void run({
                 config: settings.azure, repoPath, images, uptimeRobotIncidents: urReady ? urDown : undefined, otherRepoPath,
                 earlier: earlierInvestigations(history, i.appKey, i),
@@ -252,6 +275,7 @@ export default function AppInvestigation() {
                 episodes: charted ? investigationEpisodes(charted.metrics) : undefined,
                 // undefined (not configured, failed or still loading) makes the report say nothing about GA.
                 gaReport: gaRef.current.report ?? undefined,
+                refreshTelemetry,
             });
         } finally {
             starting.current = false;
@@ -262,18 +286,17 @@ export default function AppInvestigation() {
     useEffect(() => {
         if (state.status !== 'done' || !state.meta || !i || currentId) return;
         const id = newRunId();
-        const { entries, error } = saveInvestigation({
+        setCurrentId(id);
+        saveHistory(withInvestigation(history, {
             id, at: Date.now(), query: state.query, interpretation: i, report: state.report,
             meta: {
                 repoRoot: state.meta.repoRoot, branch: state.meta.branch, head: state.meta.head,
                 durationMs: state.meta.durationMs, warnings: state.meta.warnings,
                 otherRepoRoot: state.meta.otherRepoRoot, otherTarget: state.meta.otherTarget,
             },
-        });
-        setCurrentId(id);
-        setHistory(entries);
-        if (error) toast.error(error);
-    }, [state.status, state.meta, state.query, state.report, i, currentId, toast]);
+        }));
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once per finished run (currentId guards it)
+    }, [state.status, state.meta, state.query, state.report, i, currentId]);
 
     const onReportClick = (e: React.MouseEvent<HTMLDivElement>) => {
         const el = (e.target as HTMLElement).closest('code[data-cite]');
@@ -325,6 +348,10 @@ export default function AppInvestigation() {
             ? { status: 'done', markdown: evidence.markdown, error: null }
             : { status: 'error', markdown: '', error: state.error };
     const showReport = state.status === 'running' || state.status === 'done' || (state.status === 'error' && !!i);
+    const shownHistory = useMemo(
+        () => searchInvestigations(history, historyQuery, k => appLabel(apps.find(a => a.name === k))),
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- appLabel is a pure helper recreated each render
+        [history, historyQuery, apps]);
 
 
     if (!isElectron()) return <p className="text-sm text-muted-foreground">App Investigation runs in the desktop app only.</p>;
@@ -467,7 +494,7 @@ export default function AppInvestigation() {
                         onEdit={editInterpretation}
                         onBrowse={() => void pickRepo()}
                         onOpenSettings={() => openSettings('azure')}
-                        onRun={doRun}
+                        onRun={() => void doRun()}
                         followUp={followUp}
                         onFollowUp={setFollowUpPref}
                         onEditAgain={backToConfirm}
@@ -495,7 +522,7 @@ export default function AppInvestigation() {
                             icon={<Search className="h-4 w-4 text-primary" />}
                             open={reportOpen}
                             onToggle={() => setReportOpen(o => !o)}
-                            onRetry={doRun}
+                            onRetry={() => void doRun()}
                             retryHint="Run the investigation again with the same settings"
                             runningLabel="Investigating…"
                             writingLabel="Writing the report…"
@@ -520,6 +547,7 @@ export default function AppInvestigation() {
                                         onWord={() => void withCharts(evidence.markdown).then(md => rca.exportWord('investigation', md))}
                                         onCopy={() => void withCharts(evidence.markdown).then(md => rca.copyTeams(md))}
                                         onReset={() => { reset(); setCurrentId(null); freshRca(); setImages([]); }}
+                                        onRefreshTelemetry={() => void doRun(true)}
                                     />
                                 )}
                         >
@@ -554,7 +582,17 @@ export default function AppInvestigation() {
             <div className="flex min-w-0 flex-col gap-2">
                 <h2 className="text-sm font-medium">Recent investigations</h2>
                 {history.length === 0 && <p className="text-xs text-muted-foreground">Finished reports appear here.</p>}
-                {history.map(h => (
+                {history.length > 0 && (
+                    <Hint label="Matches the app, description, question, Summary and Root Cause, and the start of any commit SHA a report cites">
+                        <div className="relative">
+                            <Search className="absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground" />
+                            <Input value={historyQuery} onChange={e => setHistoryQuery(e.target.value)} placeholder="Search investigations"
+                                aria-label="Search recent investigations" className="h-8 pl-7 text-xs" />
+                        </div>
+                    </Hint>
+                )}
+                {history.length > 0 && shownHistory.length === 0 && <p className="text-xs text-muted-foreground">No investigation matches “{historyQuery.trim()}”.</p>}
+                {shownHistory.map(h => (
                     <div key={h.id} className={`group flex items-start gap-2 rounded-md border p-2 text-xs ${h.id === currentId ? 'border-primary/60 bg-primary/5' : ''}`}>
                         <button type="button" disabled={busy} className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-left disabled:opacity-50"
                             onClick={() => {
@@ -571,7 +609,7 @@ export default function AppInvestigation() {
                             <span className="text-muted-foreground">{formatSgtRange(h.interpretation.startMs, h.interpretation.endMs)}</span>
                         </button>
                         <Hint label="Delete from history">
-                            <Button variant="ghost" size="icon" className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={() => setHistory(deleteInvestigation(h.id))}>
+                            <Button variant="ghost" size="icon" className="h-6 w-6 opacity-0 group-hover:opacity-100" onClick={() => saveHistory(withoutInvestigation(history, h.id))}>
                                 <Trash2 className="h-3 w-3" />
                             </Button>
                         </Hint>
@@ -880,9 +918,9 @@ function Trail({ items }: { items: InvestigationProgress[] }) {
     );
 }
 
-function ReportFooter({ meta, onSave, onPdf, onWord, onCopy, onReset }: {
+function ReportFooter({ meta, onSave, onPdf, onWord, onCopy, onReset, onRefreshTelemetry }: {
     meta: NonNullable<ReturnType<typeof useAppInvestigation>['state']['meta']>;
-    onSave: () => void; onPdf: () => void; onWord: () => void; onCopy: () => void; onReset: () => void;
+    onSave: () => void; onPdf: () => void; onWord: () => void; onCopy: () => void; onReset: () => void; onRefreshTelemetry: () => void;
 }) {
     return (
         <div className="mt-4 flex flex-col gap-2 border-t pt-3">
@@ -894,6 +932,14 @@ function ReportFooter({ meta, onSave, onPdf, onWord, onCopy, onReset }: {
             <div className="flex flex-wrap items-center gap-2 text-muted-foreground">
                 <span className="font-mono" title={meta.repoRoot}>{meta.branch} @ {meta.head.split(' ')[0]}</span>
                 {meta.durationMs != null && <span>· {Math.round(meta.durationMs / 1000)}s</span>}
+                {meta.telemetryReusedAt != null && (
+                    <Hint label="This run reused the Azure telemetry of an earlier run of the same app and window (kept 30 minutes). Git and the deployed code were read fresh. Refresh telemetry runs the investigation again with newly fetched telemetry.">
+                        <span className="inline-flex items-center gap-1">
+                            · Telemetry reused from {formatSgt(meta.telemetryReusedAt).slice(11)}
+                            <Button variant="ghost" size="sm" className="h-6 px-2" onClick={onRefreshTelemetry}><RefreshCw className="h-3 w-3" /> Refresh telemetry</Button>
+                        </span>
+                    </Hint>
+                )}
                 {(meta.tokens?.total ?? 0) > 0 && (
                     <Hint label={`Uses your Claude Code plan, not the API — no per-run charge.${meta.costUsd ? ` API-equivalent ≈ $${meta.costUsd.toFixed(2)}.` : ''}`}>
                         <span className="cursor-help underline decoration-dotted underline-offset-2">· Claude {meta.tokens!.total.toLocaleString()} tokens</span>

@@ -345,6 +345,7 @@ export function aggregatePageSpeedInsightResults(
         result.lighthouseVersion = lastGood.lighthouseVersion;
         result.fetchTime = lastGood.fetchTime;
         result.testEnvironment = lastGood.testEnvironment;
+        result.fieldData = lastGood.fieldData;
     }
 
     return result;
@@ -365,6 +366,36 @@ export function mapUrlsToPreviousIndexes(prevUrls: string[], nextUrls: string[])
         if (slots) slots.push(i); else available.set(url, [i]);
     });
     return nextUrls.map(url => available.get(url)?.shift() ?? -1);
+}
+
+/**
+ * Runs `task` over `items` with at most `limit` in flight, taking them in list order.
+ * Items with the same key never overlap, so a URL listed twice is still audited one run
+ * at a time. Once `signal` aborts no new item starts; the ones in flight are left to it.
+ * `task` gets the item's position, which is where its result belongs.
+ */
+export async function runWithConcurrency<T>(
+    items: T[],
+    limit: number,
+    keyOf: (item: T) => string,
+    task: (item: T, index: number) => Promise<void>,
+    signal?: AbortSignal,
+): Promise<void> {
+    const queue = items.map((item, index) => ({ item, index }));
+    const busy = new Set<string>();
+    const worker = async () => {
+        while (!signal?.aborted) {
+            const at = queue.findIndex(q => !busy.has(keyOf(q.item)));
+            // Nothing free: whatever is left shares a key with a run in flight, and the
+            // worker running that key picks it up when it finishes.
+            if (at === -1) return;
+            const { item, index } = queue.splice(at, 1)[0]!;
+            const key = keyOf(item);
+            busy.add(key);
+            try { await task(item, index); } finally { busy.delete(key); }
+        }
+    };
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
 }
 
 /** Re-order positional row data onto the new URL positions; new rows come back `undefined`. */

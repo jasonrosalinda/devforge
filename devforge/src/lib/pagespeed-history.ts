@@ -1,7 +1,9 @@
-import type { PageSpeedConfiguration, PageSpeedInsightResult } from '@shared/types/pageSpeedInsight.types';
+import type { PageSpeedConfiguration, PageSpeedInsightResult, PageSpeedStrategy } from '@shared/types/pageSpeedInsight.types';
+import { allRunsFailed, metricMeasured } from '@/lib/pageSpeedUtils';
+import { isElectron } from '@/lib/environment';
 
 const HISTORY_KEY = 'pagespeed:history';
-const MAX_ENTRIES = 25;
+export const MAX_ENTRIES = 50;
 
 // Serialized audit slot. A saved run never holds `null` (loading) — `undefined`
 // slots become `null` through JSON, and restore maps them back to `undefined`.
@@ -72,40 +74,148 @@ export function slimForStorage(slot: SerializedAuditSlot): SerializedAuditSlot {
     };
 }
 
-export function loadHistory(): PageSpeedHistorySnapshot[] {
-    try {
-        const v = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
-        if (!Array.isArray(v)) return [];
-        return (v as PageSpeedHistorySnapshot[]).map(s => ({ ...s, config: migrateConfig(s.config) }));
-    } catch {
-        return [];
-    }
+// ─── Storage ──────────────────────────────────────────────────────────────────
+// History lives in a JSON file in userData (main process). It used to live in
+// localStorage under HISTORY_KEY, whose ~5 MB quota is what capped it at 25.
+
+export interface LegacyHistoryStore {
+    readLocal: () => string | null;
+    removeLocal: () => void;
+    writeFile: (entries: PageSpeedHistorySnapshot[]) => Promise<void>;
+}
+
+/**
+ * One-time move of the old localStorage history into the file. Runs only while the file is
+ * empty, and drops the localStorage copy only after the file write succeeded, so a failed
+ * write leaves it there for the next attempt. A write failure throws: carrying on would let
+ * the next save write a file without those entries.
+ */
+export async function migrateLegacyHistory(
+    fileEntries: PageSpeedHistorySnapshot[],
+    store: LegacyHistoryStore,
+): Promise<PageSpeedHistorySnapshot[]> {
+    if (fileEntries.length) return fileEntries;
+    let legacy: unknown;
+    try { legacy = JSON.parse(store.readLocal() || '[]'); } catch { return fileEntries; }
+    if (!Array.isArray(legacy) || legacy.length === 0) return fileEntries;
+    const entries = (legacy as PageSpeedHistorySnapshot[]).slice(0, MAX_ENTRIES);
+    await store.writeFile(entries);
+    store.removeLocal();
+    return entries;
+}
+
+const api = () => {
+    if (!isElectron()) throw new Error('History needs the devForge desktop app.');
+    return window.electronAPI.pagespeedInsight;
+};
+
+async function writeFile(entries: PageSpeedHistorySnapshot[]): Promise<void> {
+    const res = await api().historyWrite({ entries });
+    if (!res.success) throw new Error(res.error ?? 'History could not be saved.');
+}
+
+const legacyStore: LegacyHistoryStore = {
+    readLocal: () => { try { return localStorage.getItem(HISTORY_KEY); } catch { return null; } },
+    removeLocal: () => { try { localStorage.removeItem(HISTORY_KEY); } catch { /* nothing left to lose */ } },
+    writeFile,
+};
+
+async function readEntries(): Promise<{ entries: PageSpeedHistorySnapshot[]; recoveredTo?: string }> {
+    const res = await api().historyRead();
+    if (!res.success) throw new Error(res.error ?? 'History could not be read.');
+    const entries = await migrateLegacyHistory((res.entries ?? []) as PageSpeedHistorySnapshot[], legacyStore);
+    return {
+        entries: entries.map(s => ({ ...s, config: migrateConfig(s.config) })),
+        ...(res.recoveredTo ? { recoveredTo: res.recoveredTo } : {}),
+    };
+}
+
+// Every read-modify-write runs one after another, so two quick deletes can't each write
+// back a list that still holds the other's entry.
+let chain: Promise<unknown> = Promise.resolve();
+function serial<T>(fn: () => Promise<T>): Promise<T> {
+    const run = chain.then(fn, fn);
+    chain = run.catch(() => undefined);
+    return run;
+}
+
+/** Throws when the file can't be read; `recoveredTo` names where an unreadable file was moved. */
+export function loadHistory(): Promise<{ entries: PageSpeedHistorySnapshot[]; recoveredTo?: string }> {
+    return serial(readEntries);
 }
 
 // Returns the new list plus whatever went wrong. A silently dropped save looks
 // identical to a successful one, which is how a full history quietly ate runs.
-export function saveSnapshot(snapshot: PageSpeedHistorySnapshot): { entries: PageSpeedHistorySnapshot[]; error?: string } {
-    const next = [snapshot, ...loadHistory().filter(s => s.id !== snapshot.id)].slice(0, MAX_ENTRIES);
-    try {
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(next));
-    } catch (err) {
-        const quota = err instanceof DOMException && (err.name === 'QuotaExceededError' || err.code === 22);
-        return {
-            entries: loadHistory(),
-            error: quota
-                ? 'History storage is full — this run was not saved. Delete some saved runs and try again.'
-                : `History could not be saved: ${err instanceof Error ? err.message : String(err)}`,
-        };
-    }
-    return { entries: next };
+export function saveSnapshot(snapshot: PageSpeedHistorySnapshot): Promise<{ entries?: PageSpeedHistorySnapshot[]; error?: string }> {
+    return serial(async () => {
+        try {
+            const { entries } = await readEntries();
+            const next = [snapshot, ...entries.filter(s => s.id !== snapshot.id)].slice(0, MAX_ENTRIES);
+            await writeFile(next);
+            return { entries: next };
+        } catch (err) {
+            return { error: err instanceof Error ? err.message : String(err) };
+        }
+    });
 }
 
-export function deleteSnapshot(id: string): PageSpeedHistorySnapshot[] {
-    const next = loadHistory().filter(s => s.id !== id);
-    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(next)); } catch { /* ignore quota */ }
-    return next;
+export function deleteSnapshot(id: string): Promise<PageSpeedHistorySnapshot[]> {
+    return serial(async () => {
+        const next = (await readEntries()).entries.filter(s => s.id !== id);
+        await writeFile(next);
+        return next;
+    });
 }
 
-export function clearHistory(): void {
-    try { localStorage.removeItem(HISTORY_KEY); } catch { /* ignore */ }
+export function clearHistory(): Promise<void> {
+    return serial(async () => {
+        await writeFile([]);
+        // An empty file would re-run the migration, so a leftover old copy must go too.
+        legacyStore.removeLocal();
+    });
+}
+
+// ─── Trend ────────────────────────────────────────────────────────────────────
+
+export type TrendMetric = 'performanceScore' | 'speedIndex' | 'largestContentfulPaint' | 'cumulativeLayoutShift' | 'totalBlockingTime' | 'firstContentfulPaint';
+
+export interface TrendPoint {
+    savedAt: string;
+    /** Comparison snapshots only: the side's label ("v3.14.0", "Before"). */
+    side?: string;
+    value: number;
+}
+
+function trendValue(slot: SerializedAuditSlot | undefined, metric: TrendMetric): number | null {
+    // A failed run has zeroed metrics; plotted, it would read as a big improvement.
+    if (!slot || allRunsFailed(slot)) return null;
+    if (metric === 'performanceScore') return typeof slot.performanceScore === 'number' ? slot.performanceScore : null;
+    return metricMeasured(slot[metric]) ? slot[metric].numericValue : null;
+}
+
+/**
+ * One metric for one URL and strategy across saved snapshots, oldest first. A comparison
+ * snapshot gives up to two points, Before then After. The URL is looked up per snapshot
+ * because each one stores its results by position in its own URL list.
+ */
+export function buildTrend(
+    snapshots: PageSpeedHistorySnapshot[],
+    url: string,
+    strategy: PageSpeedStrategy,
+    metric: TrendMetric,
+): TrendPoint[] {
+    return [...snapshots]
+        .sort((a, b) => a.savedAt.localeCompare(b.savedAt))
+        .flatMap(s => {
+            const i = s.config.urls.indexOf(url);
+            if (i === -1) return [];
+            const { results1, results2 } = s[strategy];
+            const sides: Array<[SerializedAuditSlot | undefined, string | undefined]> = s.config.comparisonMode
+                ? [[results1[i], s.config.beforeLabel || 'Before'], [results2[i], s.config.afterLabel || 'After']]
+                : [[results1[i], undefined]];
+            return sides.flatMap(([slot, side]) => {
+                const value = trendValue(slot, metric);
+                return value === null ? [] : [{ savedAt: s.savedAt, ...(side ? { side } : {}), value }];
+            });
+        });
 }

@@ -68,6 +68,39 @@ export interface PageSpeedInsightResult {
     lighthouseVersion?: string | undefined;
     fetchTime?: string | undefined;
     testEnvironment?: PageSpeedTestEnvironment | undefined;
+    /** CrUX real-user data PSI returned with the run. `null` = PSI had none for this URL or
+     *  its origin (too little traffic); `undefined` = result saved before field data was read. */
+    fieldData?: PageSpeedFieldData | null | undefined;
+}
+
+export type CruxCategory = 'FAST' | 'AVERAGE' | 'SLOW';
+export type CruxMetricKey = 'LCP' | 'INP' | 'CLS' | 'FCP' | 'TTFB';
+
+/** One CrUX metric: the 75th percentile over the last 28 days, and its good / poor shares (0–1). */
+export interface PageSpeedFieldMetric {
+    /** ms, except CLS, which is the unitless score (CrUX's ×100 integer already divided). */
+    p75: number;
+    category: CruxCategory;
+    good: number;
+    poor: number;
+}
+
+export interface PageSpeedFieldData {
+    /** 'url' = this page's own data; 'origin' = the whole site's, used when the page has too little traffic. */
+    scope: 'url' | 'origin';
+    overall?: CruxCategory | undefined;
+    metrics: Partial<Record<CruxMetricKey, PageSpeedFieldMetric>>;
+}
+
+/** CrUX block of the PSI v5 response (`loadingExperience` / `originLoadingExperience`). */
+export interface PageSpeedLoadingExperience {
+    metrics?: Record<string, {
+        percentile?: number;
+        category?: string;
+        distributions?: { min?: number; max?: number; proportion?: number }[];
+    }>;
+    overall_category?: string;
+    origin_fallback?: boolean;
 }
 
 /** Throttling and emulation Lighthouse actually applied on the PSI host for one run. */
@@ -114,6 +147,8 @@ export interface UsePageSpeedInsightHooks {
 }
 
 export interface PageSpeedApiResponse {
+    loadingExperience?: PageSpeedLoadingExperience;
+    originLoadingExperience?: PageSpeedLoadingExperience;
     lighthouseResult?: {
         audits?: Record<string, {
             displayValue?: string;

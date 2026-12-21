@@ -53,6 +53,8 @@ export interface InvestigationMeta {
     /** The other site's repository, read alongside when it has its own; cited as `@<otherTarget>/path:line`. */
     otherRepoRoot?: string | undefined;
     otherTarget?: 'app' | 'api' | undefined;
+    /** When the Azure telemetry was fetched, if this run reused an earlier run's (same app and window, under 30 minutes old). */
+    telemetryReusedAt?: number | undefined;
     deniedTools: string[];
     warnings: { code: string; message: string }[];
 }
@@ -124,6 +126,8 @@ export interface IAppInvestigationAPI {
         uptimeRobotIncidents?: UptimeIncident[] | undefined;
         /** Google Analytics report for the window; omitted when not configured or not loaded. Main re-checks it. */
         gaReport?: GaReport | undefined;
+        /** Fetch Azure telemetry again instead of reusing a collection of the same window from the last 30 minutes. */
+        refreshTelemetry?: boolean | undefined;
     }) => Promise<InvestigationResult>;
     /** The release branch (and commit) live at `endMs`, resolved in the repo from the Azure release's commit or branch. */
     deployedRef: (payload: { repoPath: string; endMs: number; release: { commit?: string | undefined; branch?: string | undefined } | null }) => Promise<{
@@ -131,6 +135,10 @@ export interface IAppInvestigationAPI {
     }>;
     cancel: () => Promise<{ success: boolean; running: boolean }>;
     openCitation: (payload: { root: string; file: string; line: number }) => Promise<{ success: boolean; error?: string }>;
+    /** Recent investigations from userData; `entries` is null when the file does not exist yet. */
+    historyLoad: () => Promise<{ success: boolean; entries?: unknown[] | null; error?: string }>;
+    /** Replaces the stored list (main keeps at most 100 valid entries). */
+    historySave: (entries: unknown[]) => Promise<{ success: boolean; error?: string }>;
     /** `reset`: the follow-up pass is starting, so the live text begins again. */
     onChunk: (cb: (data: { runId?: string | null; chunk: string; reset?: boolean }) => void) => () => void;
     onProgress: (cb: (data: InvestigationProgress) => void) => () => void;

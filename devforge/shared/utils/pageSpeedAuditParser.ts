@@ -1,4 +1,4 @@
-import type { PageSpeedMetrics, PageSpeedInsightResult, PageSpeedErrorResponse, PageSpeedOpportunity, PageSpeedPassedAudit, AuditDetails } from "../types/pageSpeedInsight.types";
+import type { PageSpeedMetrics, PageSpeedInsightResult, PageSpeedErrorResponse, PageSpeedOpportunity, PageSpeedPassedAudit, AuditDetails, PageSpeedFieldData, PageSpeedFieldMetric, PageSpeedLoadingExperience, CruxCategory, CruxMetricKey } from "../types/pageSpeedInsight.types";
 
 type AuditEntry = {
     displayValue?: string;
@@ -75,7 +75,7 @@ export function parseToPageSpeedInsightResult(
     url: string,
     audits: RawAudits,
     runWarnings?: string,
-    meta?: Pick<PageSpeedInsightResult, 'performanceScore' | 'lighthouseVersion' | 'fetchTime' | 'testEnvironment'>
+    meta?: Pick<PageSpeedInsightResult, 'performanceScore' | 'lighthouseVersion' | 'fetchTime' | 'testEnvironment' | 'fieldData'>
 ): PageSpeedInsightResult {
     const opps: PageSpeedOpportunity[] = Object.entries(audits)
         .filter(([key, a]) =>
@@ -151,6 +151,45 @@ export function parseToPageSpeedInsightResult(
     };
 }
 
+// PSI's CrUX metric ids → our short keys. FID is gone from Core Web Vitals (INP replaced it).
+const CRUX_KEYS: [string, CruxMetricKey][] = [
+    ['LARGEST_CONTENTFUL_PAINT_MS', 'LCP'],
+    ['INTERACTION_TO_NEXT_PAINT', 'INP'],
+    ['CUMULATIVE_LAYOUT_SHIFT_SCORE', 'CLS'],
+    ['FIRST_CONTENTFUL_PAINT_MS', 'FCP'],
+    ['EXPERIMENTAL_TIME_TO_FIRST_BYTE', 'TTFB'],
+];
+const CRUX_CATEGORIES = new Set<string>(['FAST', 'AVERAGE', 'SLOW']);
+
+/**
+ * Real-user (CrUX) data from a PSI response: the page's own when CrUX has enough traffic
+ * for it, else the whole origin's. `null` when PSI returned neither.
+ */
+export function parseFieldData(page?: PageSpeedLoadingExperience, origin?: PageSpeedLoadingExperience): PageSpeedFieldData | null {
+    const pageHasData = !!page?.metrics && Object.keys(page.metrics).length > 0;
+    const src = pageHasData ? page! : origin;
+    if (!src?.metrics) return null;
+    const metrics: PageSpeedFieldData['metrics'] = {};
+    for (const [id, key] of CRUX_KEYS) {
+        const m = src.metrics[id];
+        if (typeof m?.percentile !== 'number' || !CRUX_CATEGORIES.has(m.category ?? '')) continue;
+        const d = m.distributions ?? [];
+        const metric: PageSpeedFieldMetric = {
+            // CrUX reports CLS ×100 as an integer (5 = 0.05).
+            p75: key === 'CLS' ? m.percentile / 100 : m.percentile,
+            category: m.category as CruxCategory,
+            good: d[0]?.proportion ?? 0,
+            poor: d[2]?.proportion ?? 0,
+        };
+        metrics[key] = metric;
+    }
+    if (Object.keys(metrics).length === 0) return null;
+    const overall = CRUX_CATEGORIES.has(src.overall_category ?? '') ? src.overall_category as CruxCategory : undefined;
+    // PSI may hand back origin data in `loadingExperience` itself, flagged `origin_fallback`.
+    const scope = pageHasData && !page!.origin_fallback ? 'url' : 'origin';
+    return { scope, metrics, ...(overall ? { overall } : {}) };
+}
+
 export function buildErrorPageSpeedInsightResult(url: string, error: unknown): PageSpeedInsightResult {
     console.log(error);
     return {
@@ -186,6 +225,7 @@ export function parseObjectToMetrics(raw: any): PageSpeedInsightResult {
         lighthouseVersion: raw.lighthouseVersion ?? undefined,
         fetchTime: raw.fetchTime ?? undefined,
         testEnvironment: raw.testEnvironment ?? undefined,
+        fieldData: raw.fieldData,
     };
 }
 

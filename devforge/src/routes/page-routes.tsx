@@ -19,6 +19,7 @@ import { TOOLBOX_TOOLS } from "@/components/toolbox/toolbox-registry";
 export const HOME_PAGE = "Home";
 export const HEALTH_CHECK_PAGE = "App Health Check";
 export const TELEMETRY_PAGE = "Ask Telemetry";
+export const PAGESPEED_PAGE = "PageSpeed";
 export const APP_INVESTIGATION_PAGE = "App Investigation";
 
 /** Sidebar section order. */
@@ -85,7 +86,7 @@ export const pages: Page[] = [
         keywords: ["certificate", "cert", "ssl", "tls", "https", "expiry", "expire", "domain", "renewal"]
     },
     {
-        title: "PageSpeed",
+        title: PAGESPEED_PAGE,
         url: "#",
         icon: Gauge,
         component: PageSpeedResultPage,

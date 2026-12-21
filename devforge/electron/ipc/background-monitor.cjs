@@ -37,8 +37,8 @@ function showMain(mainWindow) {
 
 // Where a click lands. Main names a target, not a page title — the renderer owns the
 // page list. 'health-check' reloads it to now; 'telemetry' opens Ask Telemetry (a
-// saved-query alert).
-const OPEN_TARGETS = new Set(['health-check', 'telemetry']);
+// saved-query alert); 'pagespeed' opens PageSpeed (a scheduled audit regressed).
+const OPEN_TARGETS = new Set(['health-check', 'telemetry', 'pagespeed']);
 
 /** Bring the window up on `target`. */
 function openPage(mainWindow, target = 'health-check') {

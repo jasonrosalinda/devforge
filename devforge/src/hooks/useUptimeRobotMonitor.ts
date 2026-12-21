@@ -70,17 +70,21 @@ export function useUptimeRobotMonitor(
   const [monitors, setMonitors] = useState<UptimeRobotMonitor[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** How long the last fetch took, for App Health Check's per-source timings. */
+  const [ms, setMs] = useState<number | null>(null);
 
   const idsKey = monitorIds?.join(',');
 
   useEffect(() => {
-    if (!apiKey || !monitorIds?.length) { setMonitors([]); setError(null); return; }
+    if (!apiKey || !monitorIds?.length) { setMonitors([]); setError(null); setMs(null); return; }
     let cancelled = false;
     setLoading(true);
     setError(null);
+    setMs(null);
+    const t0 = performance.now();
 
     fetchUptimeRobotMonitors(apiKey, monitorIds, rangeStart, rangeEnd)
-      .then(result => { if (!cancelled) setMonitors(result); })
+      .then(result => { if (!cancelled) { setMonitors(result); setMs(performance.now() - t0); } })
       .catch(e => { if (!cancelled) setError(e.message); })
       .finally(() => { if (!cancelled) setLoading(false); });
 
@@ -88,5 +92,5 @@ export function useUptimeRobotMonitor(
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiKey, idsKey, rangeStart, rangeEnd]);
 
-  return { monitors, loading, error };
+  return { monitors, loading, error, ms };
 }

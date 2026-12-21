@@ -21,6 +21,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
             ipcRenderer.on('azure-metrics:partial', fn);
             return () => ipcRenderer.removeListener('azure-metrics:partial', fn);
         },
+        onTiming: (cb) => {
+            const fn = (_e, data) => cb(data);
+            ipcRenderer.on('azure-metrics:timing', fn);
+            return () => ipcRenderer.removeListener('azure-metrics:timing', fn);
+        },
+    },
+
+    // devforge:// links: the one that launched the app (taken once), then any later ones.
+    deepLink: {
+        take: () => ipcRenderer.invoke('deep-link:take'),
+        onOpen: (cb) => {
+            const fn = (_e, url) => cb(url);
+            ipcRenderer.on('deep-link:open', fn);
+            return () => ipcRenderer.removeListener('deep-link:open', fn);
+        },
     },
 
     serviceKpi: {
@@ -64,6 +79,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         deployedRef: (payload) => ipcRenderer.invoke('app-investigation:deployed-ref', payload),
         cancel: () => ipcRenderer.invoke('app-investigation:cancel'),
         openCitation: (payload) => ipcRenderer.invoke('app-investigation:open-citation', payload),
+        historyLoad: () => ipcRenderer.invoke('app-investigation:history-load'),
+        historySave: (entries) => ipcRenderer.invoke('app-investigation:history-save', entries),
         onChunk: (cb) => {
             const fn = (_e, data) => cb(data);
             ipcRenderer.on('app-investigation:chunk', fn);
@@ -97,6 +114,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
 
     pagespeedInsight: {
+        // Saved analyses (History), kept in a JSON file in userData.
+        historyRead: () => ipcRenderer.invoke('pagespeed-insight:history-read'),
+        historyWrite: (payload) => ipcRenderer.invoke('pagespeed-insight:history-write', payload),
         generate: (payload) => ipcRenderer.invoke('pagespeed-insight:generate', payload),
         analyze: (payload) => ipcRenderer.invoke('pagespeed-insight:analyze', payload),
         onAnalyzeChunk: (cb) => {

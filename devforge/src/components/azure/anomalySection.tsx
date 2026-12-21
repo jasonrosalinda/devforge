@@ -3,7 +3,10 @@
 // which reads as a wall of text stuffed into one sentence but fits an expandable
 // row (same shape as Restarts or SNAT Ports) just fine.
 
+import { useEffect } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
+import { Hint } from '@/components/ui/hint';
+import { feedbackStats, isFalseAlarm, mergeSeen, toggleFalseAlarm, updateFeedback, useAnomalyFeedback } from '@/lib/anomaly-feedback';
 import type { AppMetrics } from '@shared/types/azureMetrics.types';
 import {
   detectCorrelatedAnomalies, groupAnomalyEpisodes, inferSeriesStepMs, describeAnomalyEpisodes,
@@ -74,8 +77,10 @@ function explain(e: AnomalyEpisode, metrics: AppMetrics): string {
 }
 
 export function AnomalyDetectionRow({
-  metrics, expanded, onToggle, detailsLoading = false, detailsLoaded = false,
+  appKey, metrics, expanded, onToggle, detailsLoading = false, detailsLoaded = false,
 }: {
+  /** Who the false-alarm marks belong to. */
+  appKey: string;
   metrics: AppMetrics;
   expanded: boolean;
   onToggle: () => void;
@@ -97,19 +102,31 @@ export function AnomalyDetectionRow({
   const hasReportable = !waitingForDetails && reportable.length > 0;
   const remark = waitingForDetails ? null : describeAnomalyEpisodes(episodes);
 
+  // Every episode shown counts as seen, so a signal's false alarms read against how often
+  // it fired. Only once details are in: before that, detection runs on CPU / memory alone.
+  const feedback = useAnomalyFeedback();
+  const seenKey = detailsLoaded ? reportable.map(e => `${e.startT}:${e.metricsInvolved.join('+')}`).join('|') : '';
+  useEffect(() => {
+    if (seenKey) updateFeedback(s => mergeSeen(s, appKey, reportable));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [appKey, seenKey]);
+  const stats = feedbackStats(feedback);
+  // Also opens on a quiet window, so the false-alarm evidence gathered so far stays readable.
+  const canExpand = hasReportable || (!waitingForDetails && stats.length > 0);
+
   return (
     <>
       <tr
-        style={{ cursor: hasReportable ? 'pointer' : 'default' }}
-        onClick={() => hasReportable && onToggle()}
-        onMouseEnter={e => hasReportable && (e.currentTarget.style.background = 'rgba(255,255,255,0.02)')}
+        style={{ cursor: canExpand ? 'pointer' : 'default' }}
+        onClick={() => canExpand && onToggle()}
+        onMouseEnter={e => canExpand && (e.currentTarget.style.background = 'rgba(255,255,255,0.02)')}
         onMouseLeave={e => (e.currentTarget.style.background = 'transparent')}
       >
         <td className="text-muted-foreground font-bold">
           <span title="Anomaly Detection: CPU, Memory, DB CPU/Memory (if the app has a database) and FE/API 4xx and 5xx rates (if App Insights telemetry is available) are each fit against their own recent trend, independent of any fixed threshold — a metric that barely moves can still fire on the bucket where it genuinely doesn't. Buckets where several move together, unusually, at once are flagged: 3 or more correlated signals is Critical, 2 is Warning, CPU alone is Info (usually a batch job or GC, not shown here).">
             Anomaly Detection
           </span>
-          {hasReportable && (expanded
+          {canExpand && (expanded
             ? <ChevronDown size={11} style={{ marginLeft: 3, display: 'inline', verticalAlign: 'middle' }} />
             : <ChevronRight size={11} style={{ marginLeft: 3, display: 'inline', verticalAlign: 'middle' }} />)}
         </td>
@@ -128,7 +145,7 @@ export function AnomalyDetectionRow({
           )}
         </td>
       </tr>
-      {hasReportable && expanded && (
+      {canExpand && expanded && (
         <tr>
           <td colSpan={4} style={{ padding: 0 }}>
             <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 10 }}>
@@ -154,11 +171,43 @@ export function AnomalyDetectionRow({
                         hint — e.g. "API errors + DB CPU pressure — likely slow query
                         causing request timeouts" instead of just a metric list. */}
                     <td style={{ padding: '4px 8px', color: UI.warning }}>{e.incidentType}</td>
-                    <td style={{ padding: '4px 12px 4px 8px', color: UI.textMuted, whiteSpace: 'nowrap', textAlign: 'right' }}>
+                    <td style={{ padding: '4px 8px', color: UI.textMuted, whiteSpace: 'nowrap', textAlign: 'right' }}>
                       {fmtRange(e)}
+                    </td>
+                    <td style={{ padding: '4px 12px 4px 0', whiteSpace: 'nowrap', textAlign: 'right' }} data-html2canvas-ignore="true">
+                      {(() => {
+                        const marked = isFalseAlarm(feedback, appKey, e.startT);
+                        return (
+                          <Hint label={marked ? 'Marked a false alarm. Click to unmark.' : 'Mark this episode a false alarm. Kept on this machine, to tune the detector with; it changes no threshold.'}>
+                            <button
+                              type="button"
+                              aria-pressed={marked}
+                              onClick={ev => { ev.stopPropagation(); updateFeedback(s => toggleFalseAlarm(s, appKey, e)); }}
+                              style={{
+                                fontSize: 10, padding: '1px 6px', borderRadius: 4, cursor: 'pointer',
+                                border: `1px solid ${marked ? UI.warning : UI.border}`,
+                                background: marked ? 'hsl(var(--warning) / 0.12)' : 'none',
+                                color: marked ? UI.warning : UI.textDim,
+                              }}
+                            >
+                              False alarm
+                            </button>
+                          </Hint>
+                        );
+                      })()}
                     </td>
                   </tr>
                 ))}
+                {stats.length > 0 && (
+                  <tr style={{ borderTop: '1px solid rgba(255,255,255,0.04)' }}>
+                    <td colSpan={6} style={{ padding: '4px 12px', color: UI.textDim }}>
+                      <span title="Episodes each signal was part of, across every app on this machine, and how many were marked false alarms. Evidence for tuning CPU_SENSITIVITY and the other thresholds; nothing changes them automatically.">
+                        False alarms so far (all apps):{' '}
+                        {stats.map(s => `${s.signal} ${s.falseAlarms}/${s.seen}`).join(' · ')}
+                      </span>
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </td>

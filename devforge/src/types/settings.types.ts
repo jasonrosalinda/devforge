@@ -69,6 +69,17 @@ export interface BackgroundMonitorSettings {
   enabled: boolean;
   /** App keys to watch. Empty = every configured app, so a new app is covered by default. */
   apps: string[];
+  /** Scheduled PageSpeed audits; alerts when LCP or TBT really regressed since the last one. */
+  pagespeed?: PageSpeedMonitorSettings;
+}
+
+export interface PageSpeedMonitorSettings {
+  enabled: boolean;
+  urls: string[];
+  strategies: ('mobile' | 'desktop')[];
+  /** Runs per URL and strategy, median; 3+ so a regression can be told from noise. */
+  runs: number;
+  everyHours: number;
 }
 
 /** A pasted service-account JSON key. Apps pick one by `id`, so the key is stored once. */

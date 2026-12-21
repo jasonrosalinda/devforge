@@ -10,6 +10,8 @@ import {
   PERF_OK_COLOR, PERF_4XX_COLOR, PERF_5XX_COLOR, PERF_LINE_COLOR, httpStatusLabel, botShareLabel,
 } from './performance';
 
+type PerfBaseline = { label: string; offsetMs: number; failed: Array<{ t: string; count: number }> | null | undefined } | null | undefined;
+
 /** Row layout, shared by the header and the endpoint rows so the columns line up. */
 const GRID = '1fr 58px 58px 40px 46px 46px 58px 58px';
 /**
@@ -64,8 +66,10 @@ function perfChartState(
  * the endpoint table underneath is the drill-down you open deliberately.
  */
 export function PerformanceChart({
-  perf, fmtMs, syncId, deps, selected, captureTag, drillHint = true,
+  perf, fmtMs, syncId, deps, selected, captureTag, drillHint = true, baseline,
 }: {
+  /** Drawn only under the set-wide total: the baseline is the whole site, not one endpoint. */
+  baseline?: PerfBaseline;
   /** False where there is no endpoint table to expand (App Investigation). */
   drillHint?: boolean | undefined;
   perf: EndpointPerformance;
@@ -141,6 +145,7 @@ export function PerformanceChart({
             fourXxColor={PERF_4XX_COLOR}
             fiveXxColor={PERF_5XX_COLOR}
             lineColor={PERF_LINE_COLOR}
+            baseline={selected ? null : baseline}
           />}
 
       {/* Centred under the plot: the row is now figures rather than a colour key, so it
@@ -502,8 +507,10 @@ export function PerformancePanel({
  */
 export function PerformanceRows({
   perf, expanded, onToggle, fmtMs, fmtPct, syncId, loading = false, error, unavailableMessage,
-  deps, onRequestDeps, captureTag,
+  deps, onRequestDeps, captureTag, baseline,
 }: {
+  /** "Compare with": this site's 5xx in the same window earlier, drawn under the set-wide chart. */
+  baseline?: PerfBaseline;
   /** The charted endpoint's downstream calls, and the request for them. */
   deps?: EndpointDepsState | undefined;
   onRequestDeps?: ((endpoint: string) => void) | undefined;
@@ -574,7 +581,7 @@ export function PerformanceRows({
         <tr>
           <td colSpan={4} style={{ paddingTop: 2, paddingBottom: 0 }}>
             {has && perf
-              ? <PerformanceChart perf={perf} fmtMs={fmtMs} syncId={syncId} deps={deps} selected={selected} captureTag={captureTag} />
+              ? <PerformanceChart perf={perf} fmtMs={fmtMs} syncId={syncId} deps={deps} selected={selected} captureTag={captureTag} baseline={baseline} />
               : <SkeletonBlock className="w-full rounded-md" style={{ height: 170 }} />}
           </td>
         </tr>
