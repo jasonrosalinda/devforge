@@ -9,6 +9,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Separator } from '@/components/ui/separator';
 import { Switch } from '@/components/ui/switch';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Textarea } from '@/components/ui/textarea';
 import { PAGESPEED_DEFAULTS, PAGESPEED_MIN_RUNS, pagespeedMonitorConfig } from '@/monitor/pagespeedAlerts';
 import { isElectron } from '@/lib/environment';
@@ -104,6 +105,9 @@ const [newMonitorId, setNewMonitorId] = useState('');
     try {
       await updateSettings(draft);
       onClose();
+    } catch (e) {
+      // Keep the dialog open so nothing typed is lost.
+      toast.error('Settings not saved', { description: e instanceof Error ? e.message : String(e) });
     } finally {
       setSaving(false);
     }
@@ -174,14 +178,14 @@ const [newMonitorId, setNewMonitorId] = useState('');
 
   return (
     <Dialog open={open} onOpenChange={v => !v && onClose()}>
-      <DialogContent className="max-w-2xl max-h-[90vh] overflow-y-auto scrollable-content">
+      <DialogContent className="max-w-4xl max-h-[90vh] overflow-y-auto scrollable-content">
         <DialogHeader>
           <DialogTitle>Settings</DialogTitle>
         </DialogHeader>
 
         {/* Tabs */}
         <div className="flex gap-1 border-b pb-2 mb-4">
-          <button style={tabStyle('azure')} onClick={() => setTab('azure')}>Azure</button>
+          <button style={tabStyle('azure')} onClick={() => setTab('azure')}>Services</button>
           <button style={tabStyle('apikeys')} onClick={() => setTab('apikeys')}>API Keys</button>
           <button style={tabStyle('google')} onClick={() => setTab('google')}>Google</button>
           <button style={tabStyle('atlassian')} onClick={() => setTab('atlassian')}>Atlassian</button>
@@ -214,9 +218,14 @@ const [newMonitorId, setNewMonitorId] = useState('');
               </Hint>
             </div>
 
-            {/* App form (add/edit) */}
+            {/* App form (add/edit) — its own dialog on top of Settings; Esc / outside click closes only this one. */}
             {editingApp && (
-              <div className="border rounded-lg p-3 flex flex-col gap-3 bg-muted/30">
+              <Dialog open onOpenChange={v => !v && cancelEditApp()}>
+              <DialogContent className="max-w-3xl h-[85vh] flex flex-col">
+              <DialogHeader>
+                <DialogTitle>{editingIndex === null ? 'Add service' : `Edit ${editingApp.platformName || editingApp.resourceGroup || editingApp.name}`}</DialogTitle>
+              </DialogHeader>
+              <div className="flex flex-col gap-3 flex-1 min-h-0">
 
                 {/* Platform name — what the service is called to a reader. Left blank
                     it falls back to the resource group everywhere it is displayed, so
@@ -279,258 +288,266 @@ const [newMonitorId, setNewMonitorId] = useState('');
 
                 <Separator />
 
-                {/* Shared: Resource Group */}
-                <div className="flex flex-col gap-1">
-                  <Label className="text-xs">Resource Group</Label>
-                  <Input
-                    value={editingApp.resourceGroup}
-                    onChange={e => setEditingApp(a => a && ({ ...a, resourceGroup: e.target.value }))}
-                    placeholder="my-rg"
-                    className="text-xs"
-                  />
-                </div>
-
-                <Separator />
-
-                {/* Frontend */}
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Frontend</span>
-                  <div className="grid grid-cols-2 gap-2">
+                {/* Per-integration settings, split into tabs so the form stays short. Key resets to Azure per service. */}
+                <Tabs key={editingIndex ?? 'new'} defaultValue="azure" className="flex flex-col flex-1 min-h-0">
+                  <TabsList className="w-full">
+                    <TabsTrigger value="azure" className="flex-1 text-xs">Azure</TabsTrigger>
+                    <TabsTrigger value="edge" className="flex-1 text-xs">Edge</TabsTrigger>
+                    <TabsTrigger value="source" className="flex-1 text-xs">Source code</TabsTrigger>
+                    <TabsTrigger value="uptime" className="flex-1 text-xs">UptimeRobot</TabsTrigger>
+                    <TabsTrigger value="ga" className="flex-1 text-xs">Google Analytics</TabsTrigger>
+                  </TabsList>
+                  <TabsContent value="azure" className="flex flex-col gap-3 flex-1 min-h-0 overflow-y-auto scrollable-content pr-1 data-[state=inactive]:hidden">
+                    {/* Shared: Resource Group */}
                     <div className="flex flex-col gap-1">
-                      <Label className="text-xs">Type</Label>
-                      <Select
-                        value={editingApp.type}
-                        onValueChange={v => setEditingApp(a => a && ({ ...a, type: v as AzureAppEntry['type'] }))}
-                      >
-                        <SelectTrigger className="text-xs h-8"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="appservice">App Service</SelectItem>
-                          <SelectItem value="containerapp">Container App</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <Label className="text-xs">Name</Label>
+                      <Label className="text-xs">Resource Group</Label>
                       <Input
-                        value={editingApp.name}
-                        onChange={e => setEditingApp(a => a && ({ ...a, name: e.target.value }))}
-                        placeholder="myapp"
+                        value={editingApp.resourceGroup}
+                        onChange={e => setEditingApp(a => a && ({ ...a, resourceGroup: e.target.value }))}
+                        placeholder="my-rg"
                         className="text-xs"
                       />
-                      <span className="text-[10px] text-muted-foreground">Application Name</span>
                     </div>
-                    <div className="flex flex-col gap-1 col-span-2">
-                      <Label className="text-xs">App Insights Application ID <span className="text-muted-foreground">(optional)</span></Label>
-                      <Input
-                        value={editingApp.appInsightsAppId ?? ''}
-                        onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.appInsightsAppId = v; else delete n.appInsightsAppId; return n; }); }}
-                        placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                        className="text-xs font-mono"
-                      />
-                      <span className="text-[10px] text-muted-foreground">Azure Portal → App Insights → Overview → Connection string → Application Id</span>
-                    </div>
-                  </div>
-                </div>
 
-                <Separator />
+                    <Separator />
 
-                {/* API */}
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">API <span className="normal-case font-normal">(optional)</span></span>
-                  <div className="grid grid-cols-2 gap-2">
-                    <div className="flex flex-col gap-1">
-                      <Label className="text-xs">Type</Label>
-                      <Select
-                        value={editingApp.apiType ?? 'appservice'}
-                        onValueChange={v => setEditingApp(a => a && ({ ...a, apiType: v as AzureAppEntry['type'] }))}
-                      >
-                        <SelectTrigger className="text-xs h-8"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="appservice">App Service</SelectItem>
-                          <SelectItem value="containerapp">Container App</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <Label className="text-xs">Name</Label>
-                      <Input
-                        value={editingApp.apiName ?? ''}
-                        onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.apiName = v; else delete n.apiName; return n; }); }}
-                        placeholder="myapp-api"
-                        className="text-xs"
-                      />
-                      <span className="text-[10px] text-muted-foreground">Application Name</span>
-                    </div>
-                    <div className="flex flex-col gap-1 col-span-2">
-                      <Label className="text-xs">App Insights Application ID</Label>
-                      <Input
-                        value={editingApp.apiInsightsAppId ?? ''}
-                        onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.apiInsightsAppId = v; else delete n.apiInsightsAppId; return n; }); }}
-                        placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                        className="text-xs font-mono"
-                      />
-                      <span className="text-[10px] text-muted-foreground">Azure Portal → App Insights → Overview → Connection string → Application Id</span>
-                    </div>
-                  </div>
-                </div>
-
-                <Separator />
-
-                {/* Network / Edge diagnostics */}
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Network / Edge <span className="normal-case font-normal">(optional)</span></span>
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-xs">Log Analytics Workspace ID</Label>
-                    <Input
-                      value={editingApp.logAnalyticsWorkspaceId ?? ''}
-                      onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.logAnalyticsWorkspaceId = v; else delete n.logAnalyticsWorkspaceId; return n; }); }}
-                      placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-                      className="text-xs font-mono"
-                    />
-                    <span className="text-[10px] text-muted-foreground">Azure Portal → Log Analytics workspace → Overview → Workspace ID (required for the edge logs below)</span>
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-xs">Application Gateway Resource ID</Label>
-                    <Input
-                      value={editingApp.appGatewayResourceId ?? ''}
-                      onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.appGatewayResourceId = v; else delete n.appGatewayResourceId; return n; }); }}
-                      placeholder="/subscriptions/.../applicationGateways/my-agw"
-                      className="text-xs font-mono"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-xs">Front Door / CDN Resource ID</Label>
-                    <Input
-                      value={editingApp.frontDoorResourceId ?? ''}
-                      onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.frontDoorResourceId = v; else delete n.frontDoorResourceId; return n; }); }}
-                      placeholder="/subscriptions/.../providers/Microsoft.Cdn/profiles/my-afd"
-                      className="text-xs font-mono"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-xs">Load Balancer Resource ID</Label>
-                    <Input
-                      value={editingApp.loadBalancerResourceId ?? ''}
-                      onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.loadBalancerResourceId = v; else delete n.loadBalancerResourceId; return n; }); }}
-                      placeholder="/subscriptions/.../loadBalancers/my-lb"
-                      className="text-xs font-mono"
-                    />
-                    <span className="text-[10px] text-muted-foreground">Resource → Properties → Resource ID. Edge logs require diagnostic settings sending to the workspace above.</span>
-                  </div>
-                </div>
-
-                <Separator />
-
-                {/* Source code — App Investigation reads these repositories, never writes */}
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Source code <span className="normal-case font-normal">(optional, for App Investigation)</span></span>
-                  {SOURCE_FIELDS.map(({ key, label }) => (
-                    <div key={key} className="flex flex-col gap-1">
-                      <Label className="text-xs">{label}</Label>
-                      <div className="flex gap-1">
-                        <Input
-                          value={editingApp[key] ?? ''}
-                          onChange={e => setSourcePath(key, e.target.value)}
-                          placeholder="C:\GitProjects\my-app or https://github.com/org/my-app"
-                          className="text-xs font-mono h-7"
-                        />
-                        {isElectron() && (
-                          <Hint label="Pick the local git repository">
-                            <Button size="sm" variant="outline" className="h-7 text-xs px-2 flex-shrink-0 gap-1" onClick={() => void browseSourcePath(key)}>
-                              <FolderOpen className="w-3 h-3" /> Browse
-                            </Button>
-                          </Hint>
-                        )}
+                    {/* Frontend */}
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Frontend</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="flex flex-col gap-1">
+                          <Label className="text-xs">Type</Label>
+                          <Select
+                            value={editingApp.type}
+                            onValueChange={v => setEditingApp(a => a && ({ ...a, type: v as AzureAppEntry['type'] }))}
+                          >
+                            <SelectTrigger className="text-xs h-8"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="appservice">App Service</SelectItem>
+                              <SelectItem value="containerapp">Container App</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <Label className="text-xs">Name</Label>
+                          <Input
+                            value={editingApp.name}
+                            onChange={e => setEditingApp(a => a && ({ ...a, name: e.target.value }))}
+                            placeholder="myapp"
+                            className="text-xs"
+                          />
+                          <span className="text-[10px] text-muted-foreground">Application Name</span>
+                        </div>
+                        <div className="flex flex-col gap-1 col-span-2">
+                          <Label className="text-xs">App Insights Application ID <span className="text-muted-foreground">(optional)</span></Label>
+                          <Input
+                            value={editingApp.appInsightsAppId ?? ''}
+                            onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.appInsightsAppId = v; else delete n.appInsightsAppId; return n; }); }}
+                            placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                            className="text-xs font-mono"
+                          />
+                          <span className="text-[10px] text-muted-foreground">Azure Portal → App Insights → Overview → Connection string → Application Id</span>
+                        </div>
                       </div>
                     </div>
-                  ))}
-                  <span className="text-[10px] text-muted-foreground">A local clone, or a GitHub URL that devForge clones and keeps fetched for you. App Investigation lets Claude read it (never write) to tie an incident to code and commits.</span>
-                </div>
 
-                <Separator />
+                    <Separator />
 
-                {/* Database */}
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Database <span className="normal-case font-normal">(optional)</span></span>
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-xs">Name</Label>
-                    <Input
-                      value={editingApp.dbName ?? ''}
-                      onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.dbName = v; else delete n.dbName; return n; }); }}
-                      placeholder="myapp-db"
-                      className="text-xs"
-                    />
-                  </div>
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-xs">Server name</Label>
-                    <Input
-                      value={editingApp.dbServerName ?? ''}
-                      onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.dbServerName = v; else delete n.dbServerName; return n; }); }}
-                      placeholder="myapp-sqlserver"
-                      className="text-xs"
-                    />
-                    <span className="text-[10px] text-muted-foreground">Azure SQL logical server (without .database.windows.net). Both fields required for DB CPU/memory metrics.</span>
-                  </div>
-                </div>
-
-                <Separator />
-
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Latency objective <span className="normal-case font-normal">(optional)</span></span>
-                  <div className="flex flex-col gap-1">
-                    <Label className="text-xs">Target (ms)</Label>
-                    <Input
-                      type="number"
-                      min={1}
-                      value={editingApp.sloMs ?? ''}
-                      onChange={e => { const v = Number(e.target.value); setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v > 0) n.sloMs = v; else delete n.sloMs; return n; }); }}
-                      placeholder={String(DEFAULT_SLO_MS)}
-                      className="text-xs [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
-                    />
-                    <span className="text-[10px] text-muted-foreground">A successful response slower than this counts as a policy failure in the Errors signal. Defaults to {DEFAULT_SLO_MS}ms.</span>
-                  </div>
-                </div>
-
-                <Separator />
-
-                {/* UptimeRobot */}
-                <div className="flex flex-col gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">UptimeRobot Monitor IDs <span className="normal-case font-normal">(optional)</span></span>
-                  {(editingApp.uptimeRobotMonitorIds ?? []).map((id, idx) => (
-                    <div key={idx} className="flex items-center gap-1">
-                      <span className="text-xs font-mono flex-1 px-2 py-1 rounded border border-border bg-muted/30">{id}</span>
-                      <Hint label="Remove this monitor ID" side="left">
-                        <Button size="icon" variant="ghost" className="h-6 w-6 text-destructive hover:text-destructive flex-shrink-0"
-                          onClick={() => setEditingApp(a => { if (!a) return null; const ids = (a.uptimeRobotMonitorIds ?? []).filter((_, i) => i !== idx); const n = { ...a }; if (ids.length) n.uptimeRobotMonitorIds = ids; else delete n.uptimeRobotMonitorIds; return n; })}>
-                          <Trash2 className="w-3 h-3" />
-                        </Button>
-                      </Hint>
+                    {/* API */}
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">API <span className="normal-case font-normal">(optional)</span></span>
+                      <div className="grid grid-cols-2 gap-2">
+                        <div className="flex flex-col gap-1">
+                          <Label className="text-xs">Type</Label>
+                          <Select
+                            value={editingApp.apiType ?? 'appservice'}
+                            onValueChange={v => setEditingApp(a => a && ({ ...a, apiType: v as AzureAppEntry['type'] }))}
+                          >
+                            <SelectTrigger className="text-xs h-8"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="appservice">App Service</SelectItem>
+                              <SelectItem value="containerapp">Container App</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="flex flex-col gap-1">
+                          <Label className="text-xs">Name</Label>
+                          <Input
+                            value={editingApp.apiName ?? ''}
+                            onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.apiName = v; else delete n.apiName; return n; }); }}
+                            placeholder="myapp-api"
+                            className="text-xs"
+                          />
+                          <span className="text-[10px] text-muted-foreground">Application Name</span>
+                        </div>
+                        <div className="flex flex-col gap-1 col-span-2">
+                          <Label className="text-xs">App Insights Application ID</Label>
+                          <Input
+                            value={editingApp.apiInsightsAppId ?? ''}
+                            onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.apiInsightsAppId = v; else delete n.apiInsightsAppId; return n; }); }}
+                            placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                            className="text-xs font-mono"
+                          />
+                          <span className="text-[10px] text-muted-foreground">Azure Portal → App Insights → Overview → Connection string → Application Id</span>
+                        </div>
+                      </div>
                     </div>
-                  ))}
-                  <div className="flex gap-1">
-                    <Input
-                      value={newMonitorId}
-                      onChange={e => setNewMonitorId(e.target.value)}
-                      onKeyDown={e => { if (e.key === 'Enter' && newMonitorId.trim()) { setEditingApp(a => { if (!a) return null; return { ...a, uptimeRobotMonitorIds: [...(a.uptimeRobotMonitorIds ?? []), newMonitorId.trim()] }; }); setNewMonitorId(''); } }}
-                      placeholder="799912345"
-                      className="text-xs font-mono h-7"
-                    />
-                    <Hint label="Add this UptimeRobot monitor to the service">
-                      <Button size="sm" variant="outline" className="h-7 text-xs px-2 flex-shrink-0"
-                        disabled={!newMonitorId.trim()}
-                        onClick={() => { setEditingApp(a => { if (!a) return null; return { ...a, uptimeRobotMonitorIds: [...(a.uptimeRobotMonitorIds ?? []), newMonitorId.trim()] }; }); setNewMonitorId(''); }}>
-                        <Plus className="w-3 h-3" />
-                      </Button>
-                    </Hint>
-                  </div>
-                  <span className="text-[10px] text-muted-foreground">UptimeRobot → My Monitors → select monitor → ID in URL</span>
-                </div>
 
-                <Separator />
+                    <Separator />
 
-                <AppGaFields app={editingApp} setApp={update => setEditingApp(a => (a ? update(a) : null))} google={draft.google} />
+                    {/* Database */}
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Database <span className="normal-case font-normal">(optional)</span></span>
+                      <div className="flex flex-col gap-1">
+                        <Label className="text-xs">Name</Label>
+                        <Input
+                          value={editingApp.dbName ?? ''}
+                          onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.dbName = v; else delete n.dbName; return n; }); }}
+                          placeholder="myapp-db"
+                          className="text-xs"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <Label className="text-xs">Server name</Label>
+                        <Input
+                          value={editingApp.dbServerName ?? ''}
+                          onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.dbServerName = v; else delete n.dbServerName; return n; }); }}
+                          placeholder="myapp-sqlserver"
+                          className="text-xs"
+                        />
+                        <span className="text-[10px] text-muted-foreground">Azure SQL logical server (without .database.windows.net). Both fields required for DB CPU/memory metrics.</span>
+                      </div>
+                    </div>
 
-                <div className="flex gap-2 justify-end">
+                    <Separator />
+
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Latency objective <span className="normal-case font-normal">(optional)</span></span>
+                      <div className="flex flex-col gap-1">
+                        <Label className="text-xs">Target (ms)</Label>
+                        <Input
+                          type="number"
+                          min={1}
+                          value={editingApp.sloMs ?? ''}
+                          onChange={e => { const v = Number(e.target.value); setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v > 0) n.sloMs = v; else delete n.sloMs; return n; }); }}
+                          placeholder={String(DEFAULT_SLO_MS)}
+                          className="text-xs [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+                        />
+                        <span className="text-[10px] text-muted-foreground">A successful response slower than this counts as a policy failure in the Errors signal. Defaults to {DEFAULT_SLO_MS}ms.</span>
+                      </div>
+                    </div>
+                  </TabsContent>
+                  <TabsContent value="edge" className="flex flex-col gap-3 flex-1 min-h-0 overflow-y-auto scrollable-content pr-1 data-[state=inactive]:hidden">
+                    {/* Network / Edge diagnostics */}
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Network / Edge <span className="normal-case font-normal">(optional)</span></span>
+                      <div className="flex flex-col gap-1">
+                        <Label className="text-xs">Log Analytics Workspace ID</Label>
+                        <Input
+                          value={editingApp.logAnalyticsWorkspaceId ?? ''}
+                          onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.logAnalyticsWorkspaceId = v; else delete n.logAnalyticsWorkspaceId; return n; }); }}
+                          placeholder="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+                          className="text-xs font-mono"
+                        />
+                        <span className="text-[10px] text-muted-foreground">Azure Portal → Log Analytics workspace → Overview → Workspace ID (required for the edge logs below)</span>
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <Label className="text-xs">Application Gateway Resource ID</Label>
+                        <Input
+                          value={editingApp.appGatewayResourceId ?? ''}
+                          onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.appGatewayResourceId = v; else delete n.appGatewayResourceId; return n; }); }}
+                          placeholder="/subscriptions/.../applicationGateways/my-agw"
+                          className="text-xs font-mono"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <Label className="text-xs">Front Door / CDN Resource ID</Label>
+                        <Input
+                          value={editingApp.frontDoorResourceId ?? ''}
+                          onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.frontDoorResourceId = v; else delete n.frontDoorResourceId; return n; }); }}
+                          placeholder="/subscriptions/.../providers/Microsoft.Cdn/profiles/my-afd"
+                          className="text-xs font-mono"
+                        />
+                      </div>
+                      <div className="flex flex-col gap-1">
+                        <Label className="text-xs">Load Balancer Resource ID</Label>
+                        <Input
+                          value={editingApp.loadBalancerResourceId ?? ''}
+                          onChange={e => { const v = e.target.value; setEditingApp(a => { if (!a) return null; const n = { ...a }; if (v) n.loadBalancerResourceId = v; else delete n.loadBalancerResourceId; return n; }); }}
+                          placeholder="/subscriptions/.../loadBalancers/my-lb"
+                          className="text-xs font-mono"
+                        />
+                        <span className="text-[10px] text-muted-foreground">Resource → Properties → Resource ID. Edge logs require diagnostic settings sending to the workspace above.</span>
+                      </div>
+                    </div>
+                  </TabsContent>
+                  <TabsContent value="source" className="flex flex-col gap-3 flex-1 min-h-0 overflow-y-auto scrollable-content pr-1 data-[state=inactive]:hidden">
+                    {/* Source code — App Investigation reads these repositories, never writes */}
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">Source code <span className="normal-case font-normal">(optional, for App Investigation)</span></span>
+                      {SOURCE_FIELDS.map(({ key, label }) => (
+                        <div key={key} className="flex flex-col gap-1">
+                          <Label className="text-xs">{label}</Label>
+                          <div className="flex gap-1">
+                            <Input
+                              value={editingApp[key] ?? ''}
+                              onChange={e => setSourcePath(key, e.target.value)}
+                              placeholder="C:\GitProjects\my-app or https://github.com/org/my-app"
+                              className="text-xs font-mono h-7"
+                            />
+                            {isElectron() && (
+                              <Hint label="Pick the local git repository">
+                                <Button size="sm" variant="outline" className="h-7 text-xs px-2 flex-shrink-0 gap-1" onClick={() => void browseSourcePath(key)}>
+                                  <FolderOpen className="w-3 h-3" /> Browse
+                                </Button>
+                              </Hint>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                      <span className="text-[10px] text-muted-foreground">A local clone, or a GitHub URL that devForge clones and keeps fetched for you. App Investigation lets Claude read it (never write) to tie an incident to code and commits.</span>
+                    </div>
+                  </TabsContent>
+                  <TabsContent value="uptime" className="flex flex-col gap-3 flex-1 min-h-0 overflow-y-auto scrollable-content pr-1 data-[state=inactive]:hidden">
+                    {/* UptimeRobot */}
+                    <div className="flex flex-col gap-2">
+                      <span className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">UptimeRobot Monitor IDs <span className="normal-case font-normal">(optional)</span></span>
+                      {(editingApp.uptimeRobotMonitorIds ?? []).map((id, idx) => (
+                        <div key={idx} className="flex items-center gap-1">
+                          <span className="text-xs font-mono flex-1 px-2 py-1 rounded border border-border bg-muted/30">{id}</span>
+                          <Hint label="Remove this monitor ID" side="left">
+                            <Button size="icon" variant="ghost" className="h-6 w-6 text-destructive hover:text-destructive flex-shrink-0"
+                              onClick={() => setEditingApp(a => { if (!a) return null; const ids = (a.uptimeRobotMonitorIds ?? []).filter((_, i) => i !== idx); const n = { ...a }; if (ids.length) n.uptimeRobotMonitorIds = ids; else delete n.uptimeRobotMonitorIds; return n; })}>
+                              <Trash2 className="w-3 h-3" />
+                            </Button>
+                          </Hint>
+                        </div>
+                      ))}
+                      <div className="flex gap-1">
+                        <Input
+                          value={newMonitorId}
+                          onChange={e => setNewMonitorId(e.target.value)}
+                          onKeyDown={e => { if (e.key === 'Enter' && newMonitorId.trim()) { setEditingApp(a => { if (!a) return null; return { ...a, uptimeRobotMonitorIds: [...(a.uptimeRobotMonitorIds ?? []), newMonitorId.trim()] }; }); setNewMonitorId(''); } }}
+                          placeholder="799912345"
+                          className="text-xs font-mono h-7"
+                        />
+                        <Hint label="Add this UptimeRobot monitor to the service">
+                          <Button size="sm" variant="outline" className="h-7 text-xs px-2 flex-shrink-0"
+                            disabled={!newMonitorId.trim()}
+                            onClick={() => { setEditingApp(a => { if (!a) return null; return { ...a, uptimeRobotMonitorIds: [...(a.uptimeRobotMonitorIds ?? []), newMonitorId.trim()] }; }); setNewMonitorId(''); }}>
+                            <Plus className="w-3 h-3" />
+                          </Button>
+                        </Hint>
+                      </div>
+                      <span className="text-[10px] text-muted-foreground">UptimeRobot → My Monitors → select monitor → ID in URL</span>
+                    </div>
+                  </TabsContent>
+                  <TabsContent value="ga" className="flex flex-col gap-3 flex-1 min-h-0 overflow-y-auto scrollable-content pr-1 data-[state=inactive]:hidden">
+                    <AppGaFields app={editingApp} setApp={update => setEditingApp(a => (a ? update(a) : null))} google={draft.google} />
+                  </TabsContent>
+                </Tabs>
+
+                <div className="flex gap-2 justify-end shrink-0 border-t pt-3">
                   <Hint label="Discard these changes and close the form">
                     <Button size="sm" variant="ghost" onClick={cancelEditApp} className="h-7 text-xs gap-1">
                       <X className="w-3 h-3" /> Cancel
@@ -548,6 +565,8 @@ const [newMonitorId, setNewMonitorId] = useState('');
                   </Hint>
                 </div>
               </div>
+              </DialogContent>
+              </Dialog>
             )}
 
             {/* App list */}

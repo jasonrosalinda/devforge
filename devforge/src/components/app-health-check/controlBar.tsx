@@ -2,6 +2,7 @@ import { useMemo, useEffect } from 'react';
 import { AppDropdown } from './appDropdown';
 import { C, GRANULARITIES, inputStyle, nowDt } from './styles';
 import { Hint } from '@/components/ui/hint';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
 type Props = {
   notConfigured: boolean;
@@ -96,35 +97,23 @@ export function ControlBar(props: Props) {
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <span style={{ fontSize: 11, color: C.textMuted }}>Interval:</span>
-          {GRANULARITIES.map(g => {
-            const disabled = spanHours > g.maxSpanHours;
-            return (
-              <Hint
-                key={g.value}
-                label={disabled
-                  ? `Unavailable above ${g.maxSpanHours}h of range - narrow the window to use ${g.label} buckets`
-                  : `Bucket the metrics every ${g.label}`}
-              >
-              <button
-                disabled={disabled}
-                onClick={() => !disabled && setGranularity(g.value)}
-                style={{
-                  padding: '3px 8px',
-                  borderRadius: 5,
-                  border: `1px solid ${granularity === g.value && !disabled ? C.btnActive : C.border}`,
-                  background: granularity === g.value && !disabled ? `${C.btnActive}22` : 'none',
-                  color: disabled ? C.textMuted : granularity === g.value ? C.accent : C.textSub,
-                  fontSize: 11,
-                  cursor: disabled ? 'not-allowed' : 'pointer',
-                  opacity: disabled ? 0.4 : 1,
-                  pointerEvents: disabled ? 'none' : undefined,
-                }}
-              >
-                {g.label}
-              </button>
-              </Hint>
-            );
-          })}
+          <Select value={granularity} onValueChange={setGranularity}>
+            <Hint label="Metric bucket size. Finer intervals are greyed out when the range is too long for them.">
+              <SelectTrigger aria-label="Interval" className="h-7 w-[72px] text-xs px-2">
+                <SelectValue />
+              </SelectTrigger>
+            </Hint>
+            <SelectContent>
+              {GRANULARITIES.map(g => {
+                const disabled = spanHours > g.maxSpanHours;
+                return (
+                  <SelectItem key={g.value} value={g.value} disabled={disabled} className="text-xs">
+                    {g.label}{disabled && <span className="text-muted-foreground"> · over {g.maxSpanHours}h</span>}
+                  </SelectItem>
+                );
+              })}
+            </SelectContent>
+          </Select>
         </div>
 
         <Hint label={autoReload

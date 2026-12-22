@@ -46,7 +46,7 @@ export function GoogleAccountsTab({ google, apps, onChange }: {
           <li>In the service account's Google Cloud project, enable <span className="font-medium">Google Analytics Data API</span>.</li>
           <li>Create a JSON key (IAM → Service accounts → Keys → Add key → JSON) and paste it below.</li>
           <li>In GA, open Admin → Property access management and add the account's email as <span className="font-medium">Viewer</span>.</li>
-          <li>For each app, pick the account and enter the GA4 property in Settings → Azure → the app → Google Analytics.</li>
+          <li>For each app, pick the account and enter the GA4 property in Settings → Services → the app → Google Analytics.</li>
         </ol>
         <span>The key is stored with your other devForge settings on this PC. Give the account Viewer access only.</span>
       </div>

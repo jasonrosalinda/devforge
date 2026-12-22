@@ -358,7 +358,7 @@ export default function AppInvestigation() {
     if (!apps.length) {
         return (
             <p className="text-sm text-muted-foreground">
-                Add an Azure app in <button className="underline" onClick={() => openSettings('azure')}>Settings → Azure</button> to investigate its incidents.
+                Add an Azure app in <button className="underline" onClick={() => openSettings('azure')}>Settings → Services</button> to investigate its incidents.
             </p>
         );
     }
@@ -718,7 +718,7 @@ function UnderstoodCard({
                             <Hint label="Use a different folder for this run">
                                 <Button variant="ghost" size="sm" className="h-6 px-2" onClick={onBrowse}><FolderOpen className="h-3 w-3" /> Browse</Button>
                             </Hint>
-                            <Hint label="Save the repository for this app in Settings → Azure">
+                            <Hint label="Save the repository for this app in Settings → Services">
                                 <Button variant="ghost" size="sm" className="h-6 px-2" onClick={onOpenSettings}><Settings2 className="h-3 w-3" /> Settings</Button>
                             </Hint>
                         </>

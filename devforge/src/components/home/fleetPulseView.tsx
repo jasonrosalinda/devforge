@@ -150,7 +150,7 @@ export function FleetPulse({ active, onNavigate }: { active: boolean; onNavigate
     return (
       <div className="rounded-lg border bg-card p-4 text-sm text-muted-foreground">
         Add your Azure subscription and apps to see their health here.{' '}
-        <button type="button" className="text-foreground underline underline-offset-2" onClick={() => openSettings('azure')}>Open Settings → Azure</button>
+        <button type="button" className="text-foreground underline underline-offset-2" onClick={() => openSettings('azure')}>Open Settings → Services</button>
       </div>
     );
   }

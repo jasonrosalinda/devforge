@@ -364,7 +364,7 @@ const handler = (_mainWindow) => {
       if (found) appIds.set(key, found);
     }
     const id = appIds.get(key);
-    if (!id) throw new Error(`No Application Insights found for ${name}. Add its App ID in Settings → Azure.`);
+    if (!id) throw new Error(`No Application Insights found for ${name}. Add its App ID in Settings → Services.`);
     return id;
   }
 

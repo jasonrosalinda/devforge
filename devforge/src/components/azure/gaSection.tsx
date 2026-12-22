@@ -127,7 +127,7 @@ export function GaRows({ appKey, rangeStart, rangeEnd, syncId }: {
         <tr>
           <td colSpan={4} style={{ paddingTop: 2, paddingBottom: 6 }}>
             {!target
-              ? <span className="text-[10px] text-muted-foreground italic">Set a service account and GA4 property for this app in Settings → Azure → Google Analytics.</span>
+              ? <span className="text-[10px] text-muted-foreground italic">Set a service account and GA4 property for this app in Settings → Services → Google Analytics.</span>
               : loading && !report
                 ? <PanelSkeleton rows={3} chartHeight={130} />
                 : error

@@ -66,7 +66,7 @@ export default function CertExpiryPage() {
             />
 
             {apps.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No Azure apps configured. Add them in Settings → Azure.</p>
+                <p className="text-sm text-muted-foreground">No Azure apps configured. Add them in Settings → Services.</p>
             ) : (
                 <div className="flex flex-wrap items-center gap-3">
                     <AppDropdown selected={selected} allKeys={allKeys} onChange={setSelected} labels={labels} />
@@ -81,7 +81,7 @@ export default function CertExpiryPage() {
             {error && <p className="text-sm text-destructive">{error}</p>}
 
             {rows && (rows.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No hosts found. Add platform URLs in Settings → Azure, or check Reader access on the apps.</p>
+                <p className="text-sm text-muted-foreground">No hosts found. Add platform URLs in Settings → Services, or check Reader access on the apps.</p>
             ) : (
                 <div className="overflow-x-auto rounded-md border">
                     <table className="w-full text-sm">

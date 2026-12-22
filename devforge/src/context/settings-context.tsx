@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { loadSettings, saveSettings, DEFAULT_SETTINGS } from '@/lib/settings-store';
+import { toast } from 'sonner';
+import { loadSettingsWithNotice, saveSettings, DEFAULT_SETTINGS } from '@/lib/settings-store';
 import type { AppSettings } from '@/types/settings.types';
 
 interface SettingsContextValue {
@@ -19,7 +20,8 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    loadSettings().then(s => {
+    loadSettingsWithNotice().then(({ settings: s, notice }) => {
+      if (notice) toast.error(notice, { duration: 15000 });
       setSettings(s);
       setLoading(false);
       window.electronAPI?.commands?.sync({

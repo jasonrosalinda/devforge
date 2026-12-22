@@ -2,6 +2,13 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
 
+    // Settings in <userData>/devforge.db, secrets DPAPI-encrypted (electron/ipc/settings-store.cjs).
+    settings: {
+        load: () => ipcRenderer.invoke('settings:load'),
+        save: (settings) => ipcRenderer.invoke('settings:save', settings),
+        migrate: (settings) => ipcRenderer.invoke('settings:migrate', settings),
+    },
+
     azureMetrics: {
         checkCredential: (opts) => ipcRenderer.invoke('azure-metrics:check-credential', opts),
         fetch: (opts) => ipcRenderer.invoke('azure-metrics:fetch', opts),

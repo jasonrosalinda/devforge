@@ -49,7 +49,7 @@ export function parseHealthCheckLink(url: string, configuredApps: readonly strin
   const apps = [...new Set((p.get('apps') ?? '').split(',').filter(Boolean))];
   if (!apps.length) return fail('No apps in the link');
   const unknownApp = apps.find(a => !configuredApps.includes(a));
-  if (unknownApp) return fail(`"${unknownApp}" is not an app configured in Settings → Azure`);
+  if (unknownApp) return fail(`"${unknownApp}" is not an app configured in Settings → Services`);
 
   const from = p.get('from') ?? '', to = p.get('to') ?? '';
   if (!ISO_UTC.test(from) || !ISO_UTC.test(to)) return fail('From and To must be UTC ISO times');

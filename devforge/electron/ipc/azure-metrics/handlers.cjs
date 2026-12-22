@@ -239,7 +239,7 @@ const handler = (_mainWindow) => {
       const { cred } = sharedAzure();
       const token = await getToken(cred);
       const appId = await resolveSiteAppId(app, site, token, config.subscriptionId);
-      if (!appId) return { ...empty, error: 'No App Insights resource for this site — add its Application ID in Settings → Azure' };
+      if (!appId) return { ...empty, error: 'No App Insights resource for this site — add its Application ID in Settings → Services' };
       return await run(appId, cred);
     } catch (err) {
       return { ...empty, error: err.message || String(err) };

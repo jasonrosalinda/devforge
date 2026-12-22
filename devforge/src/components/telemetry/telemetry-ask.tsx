@@ -150,7 +150,7 @@ export default function TelemetryAsk() {
         return <p className="text-sm text-muted-foreground">Ask Telemetry runs in the desktop app only.</p>;
     }
     if (!apps.length) {
-        return <p className="text-sm text-muted-foreground">Add an Azure app in Settings → Azure to ask about its telemetry.</p>;
+        return <p className="text-sm text-muted-foreground">Add an Azure app in Settings → Services to ask about its telemetry.</p>;
     }
 
     return (

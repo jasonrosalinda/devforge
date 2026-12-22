@@ -198,7 +198,7 @@ const clip = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().sli
 function normalizeInterpretation(raw, { apps, nowMs, fallbackWindow, query }) {
     const app = apps.find(a => a.name === raw?.appKey);
     if (!app) {
-        return { inScope: false, code: 'UNKNOWN_APP', reason: 'No configured app matches this incident. Pick an app on the page or add it under Settings → Azure.' };
+        return { inScope: false, code: 'UNKNOWN_APP', reason: 'No configured app matches this incident. Pick an app on the page or add it under Settings → Services.' };
     }
 
     const target = TARGETS.includes(raw.target) && (raw.target !== 'api' || app.apiName) ? raw.target : 'app';
@@ -982,7 +982,7 @@ function syncClone(url, cacheDir) {
 
 async function resolveRepoRoot(repoPath, { cacheDir } = {}) {
     let dir = String(repoPath ?? '').trim();
-    if (!dir) throw tagged('No source repository is set for this app. Set it under Settings → Azure or browse for one.', 'NO_REPO');
+    if (!dir) throw tagged('No source repository is set for this app. Set it under Settings → Services or browse for one.', 'NO_REPO');
     if (isRepoUrl(dir)) {
         if (!isGithubUrl(dir) || !cacheDir) throw tagged(`Unsupported repository URL: ${dir}. Use https://github.com/<owner>/<repo> or a local folder.`, 'NO_REPO');
         dir = await syncClone(dir, typeof cacheDir === 'function' ? cacheDir() : cacheDir);
@@ -1135,7 +1135,7 @@ module.exports = function (mainWindow, deps = {}) {
             if (!guard.ok) return { success: true, inScope: false, refusal: { code: guard.code, reason: guard.reason } };
 
             const apps = appsOf(payload?.config);
-            if (!apps.length) return { success: false, code: 'NOT_CONFIGURED', error: 'No Azure apps are configured. Add one under Settings → Azure.' };
+            if (!apps.length) return { success: false, code: 'NOT_CONFIGURED', error: 'No Azure apps are configured. Add one under Settings → Services.' };
             const selectedAppKey = apps.some(a => a.name === payload?.selectedAppKey) ? payload.selectedAppKey : null;
             const nowMs = Date.now();
 

@@ -242,7 +242,7 @@ export const RunbookSectionTable = memo(function RunbookSectionTable({
                         <DropdownMenuContent align="end">
                           {healthApps.length
                             ? healthApps.map(a => <DropdownMenuItem key={a.key} onClick={() => onHealthCheck(r, a.key)}>{a.label}</DropdownMenuItem>)
-                            : <DropdownMenuItem disabled>Add apps in Settings → Azure</DropdownMenuItem>}
+                            : <DropdownMenuItem disabled>Add apps in Settings → Services</DropdownMenuItem>}
                         </DropdownMenuContent>
                       </DropdownMenu>
                     )}

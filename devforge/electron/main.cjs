@@ -109,6 +109,15 @@ function createWindow() {
 app.whenReady().then(() => {
     // The losing instance is already quitting; don't build a window or tray for it.
     if (!app.hasSingleInstanceLock()) return;
+
+    // Before any window: the renderer reads its settings first thing on load.
+    try {
+        require('./ipc/settings-store.cjs')();
+        console.log('✅ settings-store handlers registered');
+    } catch (err) {
+        console.error('❌ Failed to load settings-store.cjs:', err);
+    }
+
     const mainWindow = createWindow();
     primaryWindow = mainWindow;
 

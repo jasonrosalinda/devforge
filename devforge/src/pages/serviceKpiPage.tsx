@@ -168,7 +168,7 @@ export default function ServiceKpiPage() {
             {error && <p className="text-sm text-destructive">{error}</p>}
 
             {rows.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No Azure apps configured. Add them in Settings → Azure.</p>
+                <p className="text-sm text-muted-foreground">No Azure apps configured. Add them in Settings → Services.</p>
             ) : (
                 <div className="rounded-md border">
                     <KpiTable rows={rows} values={values} excluded={excluded} onToggle={toggle} loading={loading} costHints={costHints} />

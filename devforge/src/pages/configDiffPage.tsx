@@ -141,7 +141,7 @@ export default function ConfigDiffPage() {
             />
 
             {sites.length === 0 ? (
-                <p className="text-sm text-muted-foreground">No App Service apps configured. Add them in Settings → Azure.</p>
+                <p className="text-sm text-muted-foreground">No App Service apps configured. Add them in Settings → Services.</p>
             ) : (
                 <div className="flex flex-wrap items-end gap-3">
                     <SidePicker label="Left" sites={sites} side={left} onSite={(k) => setLeft(initialSide(k))} onSlot={(slot) => setLeft((s) => ({ ...s, slot }))} />

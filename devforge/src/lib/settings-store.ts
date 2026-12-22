@@ -61,26 +61,100 @@ async function decrypt(encoded: string): Promise<string> {
   return new TextDecoder().decode(plaintext);
 }
 
-export async function loadSettings(): Promise<AppSettings> {
+function withDefaults(parsed: Partial<AppSettings>): AppSettings {
+  return {
+    azure: { ...DEFAULT_SETTINGS.azure, ...parsed.azure },
+    apiKeys: { ...DEFAULT_SETTINGS.apiKeys, ...parsed.apiKeys },
+    atlassian: { ...DEFAULT_SETTINGS.atlassian, ...parsed.atlassian },
+    backgroundMonitor: { ...DEFAULT_SETTINGS.backgroundMonitor, ...parsed.backgroundMonitor },
+    google: { ...DEFAULT_SETTINGS.google, ...parsed.google },
+  };
+}
+
+// shortcut: the localStorage copy (hard-coded key, so obfuscation only) is kept for the browser
+// build and the one-time migration into the desktop DB; drop the desktop part once every install has migrated.
+async function readLegacy(): Promise<AppSettings | null> {
   const raw = localStorage.getItem(STORAGE_KEY);
-  if (!raw) return DEFAULT_SETTINGS;
+  if (!raw) return null;
+  return withDefaults(JSON.parse(await decrypt(raw)) as Partial<AppSettings>);
+}
+
+async function loadLegacyOrDefaults(): Promise<AppSettings> {
+  try { return (await readLegacy()) ?? DEFAULT_SETTINGS; } catch { return DEFAULT_SETTINGS; }
+}
+
+const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+export interface LoadedSettings {
+  settings: AppSettings;
+  /** Something the user should know: a failed migration, or sections that could not be decrypted. */
+  notice?: string;
+}
+
+/**
+ * Desktop: settings come from the local DB (secrets DPAPI-encrypted by main). The first start
+ * after the update moves the old localStorage copy over once, and deletes it only after main
+ * has verified every section. If that fails, the old copy is used and kept for the next start.
+ */
+export async function loadSettingsWithNotice(): Promise<LoadedSettings> {
+  const api = typeof window === 'undefined' ? undefined : window.electronAPI?.settings;
+  if (!api) return { settings: await loadLegacyOrDefaults() };
+
+  let r: Awaited<ReturnType<typeof api.load>>;
   try {
-    const json = await decrypt(raw);
-    const parsed = JSON.parse(json) as Partial<AppSettings>;
-    return {
-      azure: { ...DEFAULT_SETTINGS.azure, ...parsed.azure },
-      apiKeys: { ...DEFAULT_SETTINGS.apiKeys, ...parsed.apiKeys },
-      atlassian: { ...DEFAULT_SETTINGS.atlassian, ...parsed.atlassian },
-      backgroundMonitor: { ...DEFAULT_SETTINGS.backgroundMonitor, ...parsed.backgroundMonitor },
-      google: { ...DEFAULT_SETTINGS.google, ...parsed.google },
-    };
-  } catch {
-    return DEFAULT_SETTINGS;
+    r = await api.load();
+  } catch (e) {
+    r = { success: false, error: errText(e) };
   }
+  if (!r.success) {
+    return { settings: await loadLegacyOrDefaults(), notice: `The settings database could not be read (${r.error}). Using the previous local copy.` };
+  }
+
+  const fromDb = (): LoadedSettings => ({
+    settings: withDefaults((r.success && r.settings ? r.settings : {}) as Partial<AppSettings>),
+    ...(r.success && r.lost.length ? { notice: `Could not decrypt ${r.lost.join(', ')} on this Windows account. Re-enter them in Settings.` } : {}),
+  });
+
+  // Already in the DB: an old copy left behind is never imported, only removed.
+  if (r.migrated) {
+    localStorage.removeItem(STORAGE_KEY);
+    return fromDb();
+  }
+
+  let legacy: AppSettings | null;
+  try {
+    legacy = await readLegacy();
+  } catch {
+    // Unreadable old copy: leave it be rather than migrate defaults over it.
+    return { ...fromDb(), notice: 'The previous settings could not be read, so they were not moved to the local database.' };
+  }
+  if (!legacy) return fromDb();
+
+  let m: Awaited<ReturnType<typeof api.migrate>>;
+  try {
+    m = await api.migrate(legacy);
+  } catch (e) {
+    m = { success: false, error: errText(e) };
+  }
+  if (!m.success) {
+    return { settings: legacy, notice: `Settings could not be moved to the local database: ${m.error ?? 'unknown error'}. Will retry next start.` };
+  }
+  localStorage.removeItem(STORAGE_KEY);
+  if (!m.already) return { settings: legacy };
+  // Another window migrated first: what is in the DB wins.
+  return loadSettingsWithNotice();
+}
+
+export async function loadSettings(): Promise<AppSettings> {
+  return (await loadSettingsWithNotice()).settings;
 }
 
 export async function saveSettings(settings: AppSettings): Promise<void> {
-  const json = JSON.stringify(settings);
-  const encrypted = await encrypt(json);
-  localStorage.setItem(STORAGE_KEY, encrypted);
+  const api = typeof window === 'undefined' ? undefined : window.electronAPI?.settings;
+  if (api) {
+    const r = await api.save(settings);
+    if (!r.success) throw new Error(r.error ?? 'Settings could not be saved.');
+    return;
+  }
+  localStorage.setItem(STORAGE_KEY, await encrypt(JSON.stringify(settings)));
 }

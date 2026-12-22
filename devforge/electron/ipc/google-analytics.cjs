@@ -202,7 +202,9 @@ function mapGaError(status, body, ctx = {}) {
   if (status === 403) {
     return `Service account ${ctx.clientEmail || '(unknown)'} has no access to GA4 property ${ctx.propertyId || '(unknown)'}. In GA, open Admin → Property access management and add it as Viewer.`;
   }
-  if (status === 400) return `GA rejected the request: ${msg || 'bad request'}. If it names the page-load metric, pick it again with Test connection in Settings.`;
+  // A generic INVALID_ARGUMENT keeps its real cause in the details' field violations.
+  const why = clip(details.flatMap(d => d?.fieldViolations ?? []).map(v => [v?.field, v?.description].filter(Boolean).join(': ')).filter(Boolean).join('; '), 300);
+  if (status === 400) return `GA rejected the request: ${msg || 'bad request'}${why ? ` (${why})` : ''}. If it names the page-load metric, pick it again with Test connection in Settings.`;
   if (status === 401) return 'Google rejected the access token. Check the service account key and this PC\'s clock.';
   if (status === 404) return `GA4 property ${ctx.propertyId || '(unknown)'} was not found. Use the numeric Property ID from GA Admin → Property details.`;
   if (status === 429) return `GA quota for property ${ctx.propertyId || '(unknown)'} is used up for now (it is shared with every dashboard on the property). Try again later.`;

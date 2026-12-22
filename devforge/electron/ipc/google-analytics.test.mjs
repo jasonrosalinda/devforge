@@ -138,6 +138,8 @@ describe('mapGaError', () => {
 
   it('maps the other statuses', () => {
     expect(ga.mapGaError(400, { error: { message: 'Field customEvent:x is not valid' } }, ctx)).toMatch(/pick it again with Test connection/);
+    const generic = { error: { message: 'The request contains an invalid argument.', details: [{ fieldViolations: [{ field: 'metrics[2]', description: 'bad name' }] }] } };
+    expect(ga.mapGaError(400, generic, ctx)).toMatch(/invalid argument\. \(metrics\[2\]: bad name\)\. If it names/);
     expect(ga.mapGaError(429, {}, ctx)).toMatch(/quota for property 123/);
     expect(ga.mapGaError(500, { error: { message: 'boom' } }, ctx)).toBe('Google Analytics error 500: boom');
   });

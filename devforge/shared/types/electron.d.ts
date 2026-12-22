@@ -117,6 +117,19 @@ export interface ConfluenceCreds {
 }
 
 export interface IElectronAPI {
+    /** App settings in <userData>/devforge.db; secret sections DPAPI-encrypted (electron/ipc/settings-store.cjs). */
+    settings: {
+        /** `settings` is null while the DB is empty; `lost` names sections that could not be decrypted;
+         *  `migrated` is true once the old localStorage copy must never be imported again. */
+        load(): Promise<
+            | { success: true; settings: Record<string, unknown> | null; lost: string[]; migrated: boolean }
+            | { success: false; error: string }
+        >;
+        save(settings: object): Promise<{ success: boolean; error?: string }>;
+        /** One-time import of the localStorage settings, verified before it is marked done. */
+        migrate(settings: object): Promise<{ success: boolean; already?: boolean; error?: string }>;
+    };
+
     // Azure Chart Capture  (existing — Puppeteer)
     azure: IAzureAPI;
 

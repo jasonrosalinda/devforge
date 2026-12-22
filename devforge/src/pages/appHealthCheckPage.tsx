@@ -1,9 +1,10 @@
 import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
-import { Activity, Link2, Siren } from 'lucide-react';
+import { Activity, Siren } from 'lucide-react';
 import { toast } from 'sonner';
 import { Hint } from '@/components/ui/hint';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { INCIDENT_HIDDEN_BLOCKS, type HealthBlockKey } from '@/components/azure/healthBlocks';
-import { buildHealthCheckLink, parseHealthCheckLink } from '@/lib/health-check-link';
+import { parseHealthCheckLink } from '@/lib/health-check-link';
 import { COMPARE_LABEL, COMPARE_OPTIONS, baselineFetchWindow, baselineWindow, type CardBaseline, type CompareWith } from '@/lib/health-check-baseline';
 import { useAzureMetrics, type EndpointDepsState } from '@/hooks/useAzureMetrics';
 import type { AppMetrics } from '@shared/types/azureMetrics.types';
@@ -54,8 +55,6 @@ export default function AppHealthCheckPage() {
   const [autoReload, setAutoReload] = useState(false);
   const [committedStart, setCommittedStart] = useState<string | null>(null);
   const [committedEnd,   setCommittedEnd]   = useState<string | null>(null);
-  // What the last fetch asked for, so Copy link matches the screen and not the pickers.
-  const [committedView,  setCommittedView]  = useState<{ apps: string[]; gran: string }>({ apps: [], gran: granularity });
   // Blocks hidden on every card by incident mode or a devforge:// link, over each card's own choice.
   const [hiddenBlocks, setHiddenBlocks] = useState<ReadonlySet<HealthBlockKey>>(() => new Set());
   const [incident, setIncident] = useState<IncidentSnapshot | null>(null);
@@ -130,7 +129,6 @@ export default function AppHealthCheckPage() {
     const isoEnd   = new Date(end).toISOString();
     setCommittedStart(isoStart);
     setCommittedEnd(isoEnd);
-    setCommittedView({ apps: effectiveSelected, gran });
     fetchMetrics(effectiveSelected, 'custom', settings.azure, isoStart, isoEnd, gran);
   }, [fetchMetrics, effectiveSelected, settings.azure, granularity]);
 
@@ -254,19 +252,6 @@ export default function AppHealthCheckPage() {
     if (canFetch) runFetch(start, end, 'PT1M');
   };
 
-  // The view on screen as a devforge:// link: what was fetched, not what the pickers hold.
-  const copyLink = () => {
-    if (!committedStart || !committedEnd) return;
-    const url = buildHealthCheckLink({
-      apps: committedView.apps, fromMs: Date.parse(committedStart), toMs: Date.parse(committedEnd),
-      granularity: committedView.gran, hiddenBlocks: [...hiddenBlocks],
-    });
-    navigator.clipboard.writeText(url).then(
-      () => toast.success('Link copied. It opens this view in devForge.'),
-      () => toast.error('Could not copy the link'),
-    );
-  };
-
   // "Compare with": the same window a day or a week earlier, fetched only while it is on,
   // through the monitor's light 1-minute fetch (CPU, memory, FE/API 5xx), which never
   // touches the cards' own data.
@@ -340,17 +325,20 @@ export default function AppHealthCheckPage() {
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
           <span style={{ fontSize: 11, color: C.textMuted }}>Compare with:</span>
-          {COMPARE_OPTIONS.map(o => (
-            <Hint key={o.value} label={o.value === 'off'
-              ? 'No baseline'
-              : compareSpanOk
-                ? `Draw the same window ${COMPARE_LABEL[o.value]} as a faint dashed line under CPU / memory and the Frontend / API 5xx`
-                : 'Needs a range of 24 hours or less (the baseline is read at 1-minute buckets)'}>
-              <button onClick={() => setCompareWith(o.value)} aria-pressed={compareWith === o.value} style={toggleStyle(compareWith === o.value)}>
-                {o.label}
-              </button>
+          <Select value={compareWith} onValueChange={v => setCompareWith(v as CompareWith)}>
+            <Hint label={!compareSpanOk
+              ? 'Needs a range of 24 hours or less (the baseline is read at 1-minute buckets)'
+              : compareWith === 'off'
+                ? 'Draw the same window a day or a week earlier as a faint dashed line under CPU / memory and the Frontend / API 5xx'
+                : `Drawing the same window ${COMPARE_LABEL[compareWith]} as a faint dashed line under CPU / memory and the Frontend / API 5xx`}>
+              <SelectTrigger aria-label="Compare with" className="h-7 w-[104px] text-xs px-2">
+                <SelectValue />
+              </SelectTrigger>
             </Hint>
-          ))}
+            <SelectContent>
+              {COMPARE_OPTIONS.map(o => <SelectItem key={o.value} value={o.value} className="text-xs">{o.label}</SelectItem>)}
+            </SelectContent>
+          </Select>
         </div>
 
         {hiddenBlocks.size > 0 && !incident && (
@@ -360,13 +348,6 @@ export default function AppHealthCheckPage() {
             </button>
           </Hint>
         )}
-
-        <Hint label={committedStart ? 'Copy a devforge:// link to this view (apps, range, interval, hidden blocks) to share' : 'Fetch first: the link is to the view on screen'}>
-          <button onClick={copyLink} disabled={!committedStart}
-            style={{ ...toggleStyle(false), ...(!committedStart ? { opacity: 0.4, cursor: 'not-allowed' } : {}) }}>
-            <Link2 size={12} /> Copy link
-          </button>
-        </Hint>
       </ControlBar>
 
       {!metrics && !loading && !notConfigured && (
