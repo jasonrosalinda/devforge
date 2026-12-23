@@ -14,7 +14,7 @@ import { AzureAppCard } from '@/components/azure/azureAppCard';
 import { LazyMount } from '@/components/azure/lazyMount';
 import { ControlBar } from '@/components/app-health-check/controlBar';
 import { NotConfiguredBanner, StatusLegend } from '@/components/app-health-check/banners';
-import { C, granularityMs, nowDt, toDatetimeLocal, todayMidnight } from '@/components/app-health-check/styles';
+import { C, fieldLabelStyle, granularityMs, nowDt, toDatetimeLocal, todayMidnight, toggleStyle } from '@/components/app-health-check/styles';
 import { onHealthCheckReload, type HealthCheckReload } from '@/lib/health-check-reload';
 
 /** One shared empty map, so a card with no dependency lookups yet keeps prop identity. */
@@ -31,14 +31,6 @@ const loadCompare = (): CompareWith => {
 /** What incident mode replaced, put back when it is turned off. */
 interface IncidentSnapshot { startDt: string; endDt: string; granularity: string; autoReload: boolean; hiddenBlocks: ReadonlySet<HealthBlockKey> }
 const INCIDENT_SPAN_MS = 2 * 3600_000;
-
-const toggleStyle = (on: boolean) => ({
-  padding: '3px 8px', borderRadius: 5, fontSize: 11, cursor: 'pointer',
-  border: `1px solid ${on ? C.btnActive : C.border}`,
-  background: on ? `${C.btnActive}22` : 'none',
-  color: on ? C.accent : C.textSub,
-  display: 'inline-flex', alignItems: 'center', gap: 4,
-});
 
 export default function AppHealthCheckPage() {
   const { settings, loading: settingsLoading } = useSettings();
@@ -65,9 +57,10 @@ export default function AppHealthCheckPage() {
   };
   const [baselines, setBaselines] = useState<Record<string, CardBaseline>>({});
 
+  // The picker is single-select, so nothing picked means the first app, not all of them.
   const effectiveSelected = selectedApps.length > 0
     ? selectedApps.filter(k => allAppKeys.includes(k))
-    : allAppKeys;
+    : allAppKeys.slice(0, 1);
 
   // Per-card props, memoized together.
   //
@@ -323,15 +316,15 @@ export default function AppHealthCheckPage() {
           </button>
         </Hint>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <span style={{ fontSize: 11, color: C.textMuted }}>Compare with:</span>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginLeft: 10 }}>
+          <span style={fieldLabelStyle}>Compare with</span>
           <Select value={compareWith} onValueChange={v => setCompareWith(v as CompareWith)}>
             <Hint label={!compareSpanOk
               ? 'Needs a range of 24 hours or less (the baseline is read at 1-minute buckets)'
               : compareWith === 'off'
                 ? 'Draw the same window a day or a week earlier as a faint dashed line under CPU / memory and the Frontend / API 5xx'
                 : `Drawing the same window ${COMPARE_LABEL[compareWith]} as a faint dashed line under CPU / memory and the Frontend / API 5xx`}>
-              <SelectTrigger aria-label="Compare with" className="h-7 w-[104px] text-xs px-2">
+              <SelectTrigger aria-label="Compare with" className="h-8 w-[104px] text-xs px-2">
                 <SelectValue />
               </SelectTrigger>
             </Hint>
@@ -352,7 +345,7 @@ export default function AppHealthCheckPage() {
 
       {!metrics && !loading && !notConfigured && (
         <div style={{ textAlign: 'center', padding: '60px 0', color: C.textSub, fontSize: 14 }}>
-          Select apps and time range, then click ↻ to fetch metrics.
+          Select apps and time range, then click Refresh to fetch metrics.
         </div>
       )}
 

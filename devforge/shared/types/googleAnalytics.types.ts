@@ -23,6 +23,8 @@ export interface GaPage {
 
 export interface GaSummary {
     grainMinutes: number;
+    /** Page-load bucket size: 60 under minute views (GA gives no per-minute sample count), else grainMinutes. */
+    loadGrainMinutes: number;
     /** Median bucket page load; buckets with < 10 samples are left out. */
     medianMs: number | null;
     peak: { atMs: number; avgMs: number; samples: number; ratio: number | null } | null;
@@ -38,7 +40,9 @@ export interface GaSummary {
 
 export interface GaReport {
     propertyId: string;
-    hostName?: string | undefined;
+    /** The app's filter, when set: only rows where this dimension equals filterValue. */
+    filterDimension?: string | undefined;
+    filterValue?: string | undefined;
     /** 'customEvent:<param>' when a page-load metric is set. */
     metric?: string | undefined;
     /** The property's IANA timezone; GA's dates and hours are in it. */
@@ -46,11 +50,16 @@ export interface GaReport {
     startMs: number;
     endMs: number;
     dataGrainMinutes: 1 | 60;
+    /** 60 when page load was fetched hourly under minute views. */
+    loadGrainMinutes: 1 | 60;
     hasLoad: boolean;
     /** Set when the metric had no unit in GA and the unit was inferred. */
     unitNote?: string | undefined;
     series: GaPoint[];
+    /** Views per display bucket; carries page load only when loadBuckets has the same grain. */
     buckets: GaBucket[];
+    /** Page load per bucket at summary.loadGrainMinutes. */
+    loadBuckets: GaBucket[];
     summary: GaSummary;
     totals: { views: number; samples: number; avgMs: number | null };
     /** Slowest pages (≥ 10 samples) over whole property-local days; busiest when there is no load metric. */
@@ -67,7 +76,9 @@ export interface GaReport {
 export interface GaReportRequest {
     serviceAccountJson: string;
     propertyId: string;
-    hostName?: string | undefined;
+    /** GA API dimension name (hostName, customEvent:SITE_SECTION) that separates this app's rows. */
+    filterDimension?: string | undefined;
+    filterValue?: string | undefined;
     pageLoadMetric?: string | undefined;
     startMs: number;
     endMs: number;
@@ -84,7 +95,11 @@ export interface GaCustomMetric {
 
 export type GaTestResult =
     | {
-        ok: true; clientEmail: string; timeZone: string; viewsYesterday: number; customMetrics: GaCustomMetric[];
+        ok: true; clientEmail: string; timeZone: string;
+        /** The app's share when a filter was sent (filtered = true), else the whole property's. */
+        viewsYesterday: number; filtered: boolean;
+        customMetrics: GaCustomMetric[];
+        customDimensions: Array<{ apiName: string; displayName: string }>;
         /** The property's Data API tokens left, shared with every dashboard on it. */
         quota: { dayRemaining: number | null; hourRemaining: number | null } | null;
     }
@@ -93,6 +108,6 @@ export type GaTestResult =
 export type GaReportResult = { ok: true; report: GaReport } | { ok: false; error: string };
 
 export interface IGoogleAnalyticsAPI {
-    test(opts: { serviceAccountJson: string; propertyId: string }): Promise<GaTestResult>;
+    test(opts: { serviceAccountJson: string; propertyId: string; filterDimension?: string | undefined; filterValue?: string | undefined }): Promise<GaTestResult>;
     report(opts: GaReportRequest): Promise<GaReportResult>;
 }

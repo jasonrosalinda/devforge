@@ -21,6 +21,7 @@ let tray = null;
 let worker = null;
 // The balloon fallback has one click event for whichever balloon was shown last.
 let lastBalloonTarget = 'health-check';
+let lastBalloonApp = '';
 
 // A garbage-collected Notification loses its click handler, and one sitting in
 // Action Center can be clicked long after it left the screen, so recent ones are
@@ -40,23 +41,24 @@ function showMain(mainWindow) {
 // saved-query alert); 'pagespeed' opens PageSpeed (a scheduled audit regressed).
 const OPEN_TARGETS = new Set(['health-check', 'telemetry', 'pagespeed']);
 
-/** Bring the window up on `target`. */
-function openPage(mainWindow, target = 'health-check') {
+/** Bring the window up on `target`; Health Check opens on `appKey` when the alert names one. */
+function openPage(mainWindow, target = 'health-check', appKey = '') {
   showMain(mainWindow);
-  if (!mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:open-page', OPEN_TARGETS.has(target) ? target : 'health-check');
+  if (!mainWindow.isDestroyed()) mainWindow.webContents.send('monitor:open-page', OPEN_TARGETS.has(target) ? target : 'health-check', appKey);
 }
 
-function notify(mainWindow, title, body, target) {
+function notify(mainWindow, title, body, target, appKey) {
   // A tray balloon is the legacy notify-icon path, which Windows 10+ turns into a
   // toast whose click is easily lost; a Notification is a toast with its own click
   // event. The balloon stays as the fallback.
   if (!Notification.isSupported()) {
     lastBalloonTarget = target;
+    lastBalloonApp = appKey;
     tray.displayBalloon({ title, content: body, iconType: 'warning', respectQuietTime: true });
     return;
   }
   const n = new Notification({ title, body, icon: ICON });
-  n.on('click', () => openPage(mainWindow, target));
+  n.on('click', () => openPage(mainWindow, target, appKey));
   heldNotifications.push(n);
   if (heldNotifications.length > MAX_HELD_NOTIFICATIONS) heldNotifications.shift();
   n.show();
@@ -96,7 +98,7 @@ function createTray(mainWindow) {
     { label: 'Quit', click: () => { quitting = true; app.quit(); } },
   ]));
   tray.on('click', () => showMain(mainWindow));
-  tray.on('balloon-click', () => openPage(mainWindow, lastBalloonTarget));
+  tray.on('balloon-click', () => openPage(mainWindow, lastBalloonTarget, lastBalloonApp));
 }
 
 function start(mainWindow) {
@@ -118,9 +120,11 @@ module.exports = function registerBackgroundMonitor(mainWindow) {
     else stop();
   });
 
-  ipcMain.handle('monitor:alert', (_event, { title, body, open }) => {
+  ipcMain.handle('monitor:alert', (_event, { title, body, open, appKey }) => {
     if (!tray) return;
-    notify(mainWindow, title, body, OPEN_TARGETS.has(open) ? open : 'health-check');
+    // An app key from the worker is only ever matched against configured apps in the renderer.
+    const app = typeof appKey === 'string' && /^[\w .-]{1,64}$/.test(appKey) ? appKey : '';
+    notify(mainWindow, title, body, OPEN_TARGETS.has(open) ? open : 'health-check', app);
     // Tooltips are capped at 127 characters on Windows.
     tray.setToolTip(`devForge — ${title}`.slice(0, 127));
     if (!mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isFocused()) mainWindow.flashFrame(true);

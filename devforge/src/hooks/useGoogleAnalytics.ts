@@ -19,7 +19,8 @@ export function useGoogleAnalytics(target: GaTarget | null, startMs: number | nu
   const [state, setState] = useState<GaState>(IDLE);
   const sa = target?.serviceAccountJson;
   const propertyId = target?.propertyId;
-  const hostName = target?.hostName;
+  const filterDimension = target?.filterDimension;
+  const filterValue = target?.filterValue;
   const metric = target?.pageLoadMetric;
   const end = startMs != null && endMs != null ? gaWindowEnd(startMs, endMs) : null;
 
@@ -32,7 +33,7 @@ export function useGoogleAnalytics(target: GaTarget | null, startMs: number | nu
     let live = true;
     // Drop the old report: a Run clicked mid-fetch must not send another window's or app's GA data.
     setState({ report: null, loading: true, error: null });
-    api.report({ serviceAccountJson: sa, propertyId, hostName, pageLoadMetric: metric, startMs, endMs: end })
+    api.report({ serviceAccountJson: sa, propertyId, filterDimension, filterValue, pageLoadMetric: metric, startMs, endMs: end })
       .then(res => {
         if (live) setState(res.ok ? { report: res.report, loading: false, error: null } : { report: null, loading: false, error: res.error });
       })
@@ -40,7 +41,7 @@ export function useGoogleAnalytics(target: GaTarget | null, startMs: number | nu
         if (live) setState({ report: null, loading: false, error: err instanceof Error ? err.message : String(err) });
       });
     return () => { live = false; };
-  }, [enabled, sa, propertyId, hostName, metric, startMs, end]);
+  }, [enabled, sa, propertyId, filterDimension, filterValue, metric, startMs, end]);
 
   return state;
 }

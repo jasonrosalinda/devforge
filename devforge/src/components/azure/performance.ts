@@ -108,6 +108,21 @@ export function perfChartRows(points: EndpointPerfSeries['points'] | undefined):
   }));
 }
 
+const BIN_UNIT_MS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+/**
+ * Where the plotted data ends: the end of the last bucket that has any requests, or null
+ * when none does. Capped at `nowMs`, since a live window's last bucket ends in the future.
+ * `bin` is the KQL bin width ('1m', '15m', '1h', '1d'); an unknown one counts as zero width.
+ */
+export function lastDataEndMs(rows: PerfChartRow[], bin: string | null | undefined, nowMs = Date.now()): number | null {
+  const last = rows.findLast(r => r.count > 0);
+  if (!last) return null;
+  const m = /^(\d+)([mhd])$/.exec(bin ?? '');
+  const width = m ? Number(m[1]) * (BIN_UNIT_MS[m[2]!] ?? 0) : 0;
+  return Math.min(Date.parse(last.t) + width, nowMs);
+}
+
 /**
  * Totals across whatever the chart is currently drawing.
  *

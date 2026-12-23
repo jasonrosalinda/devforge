@@ -254,6 +254,8 @@ export function UserRows({
 }) {
   const has = hasUserData(users);
   const s = userStats(users?.series);
+  // Fetched and came back empty, failed or unconfigured: nothing to show, so no row.
+  if (!loading && !has && (!!error || !!unavailableMessage || users !== undefined)) return null;
 
   return (
     <>

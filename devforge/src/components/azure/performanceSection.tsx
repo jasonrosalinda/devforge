@@ -5,8 +5,9 @@ import { EndpointPerfChart } from './azureMetricChart';
 import { CellSkeleton, ListSkeleton, SkeletonBlock } from './loadingSkeleton';
 import type { EndpointDepsState } from '@/hooks/useAzureMetrics';
 import { UI } from '@/lib/chart-colors';
+import { formatSgt } from './rcaHtml';
 import {
-  perfChartRows, perfSummary, hasPerfData, msColor, depTotals, depChartRows, depKey, chartTotals,
+  perfChartRows, perfSummary, hasPerfData, msColor, depTotals, depChartRows, depKey, chartTotals, lastDataEndMs,
   PERF_OK_COLOR, PERF_4XX_COLOR, PERF_5XX_COLOR, PERF_LINE_COLOR, httpStatusLabel, botShareLabel,
 } from './performance';
 
@@ -86,6 +87,7 @@ export function PerformanceChart({
 }) {
   const { endpoints } = perf;
   const { overallRows, chartRows, bin, chartLoading, ct } = perfChartState(perf, deps, selected);
+  const dataEnd = lastDataEndMs(chartRows, bin);
 
   /** Share of the charted traffic, never rounding a real value down to '0.0%'. */
   const share = (n: number) =>
@@ -175,6 +177,11 @@ export function PerformanceChart({
           <span style={{ color: PERF_LINE_COLOR }}>╌╌</span> average{' '}
           <span className="tabular-nums" style={{ color: msColor(ct.avgMs) }}>{fmtMs(ct.avgMs)}</span>
         </span>
+        {dataEnd != null && (
+          <span style={{ whiteSpace: 'nowrap' }} title={`End of the last ${bin ?? ''} bucket with requests. App Insights ingests a few minutes late, so the newest bucket can still be filling in.`}>
+            data to <span className="tabular-nums" style={{ color: UI.text }}>{formatSgt(dataEnd)}</span>
+          </span>
+        )}
       </div>
       </div>
 
@@ -571,6 +578,9 @@ export function PerformanceRows({
   useEffect(() => {
     if (selected) onRequestDeps?.(selected);
   }, [selected, onRequestDeps]);
+
+  // Fetched and came back empty, failed or unconfigured: nothing to show, so no row.
+  if (!loading && !has && (!!error || !!unavailableMessage || perf !== undefined)) return null;
 
   return (
     <>

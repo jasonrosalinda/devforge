@@ -4,6 +4,8 @@
 // The values on the charts are the telemetry; only the times come from the report, and a
 // time outside the window is not drawn.
 
+import type { InvestigationCategory, InvestigationTarget } from '@shared/types/app-investigation.types';
+
 export interface EvidenceMarker {
   n: number;
   atMs: number;
@@ -40,6 +42,64 @@ export function withEvidenceImages(markdown: string, images: EvidenceImage[], ca
   return `${markdown.slice(0, cut)}\n\n${block}\n${markdown.slice(cut)}`;
 }
 
+/** Where the Evidences section's body runs, up to the next heading; null without one. Pure. */
+function evidenceSpan(markdown: string): { from: number; to: number } | null {
+  const head = EVIDENCE_HEADING.exec(markdown);
+  if (!head) return null;
+  const from = head.index + head[0].length;
+  const next = markdown.slice(from).search(/^#{1,2} /m);
+  return { from, to: next < 0 ? markdown.length : from + next };
+}
+
+/** The charts under Evidences, each one a block that can be shown or folded away. */
+export type EvidenceChart = 'timeline' | 'resources' | 'workers' | 'fe' | 'api' | 'pageLoad' | 'ga';
+
+/** What each category is about, whatever the report says. `site` is the request chart of the target. */
+const CATEGORY_CHARTS: Record<InvestigationCategory, Array<EvidenceChart | 'site'>> = {
+  downtime: ['timeline', 'site'],
+  errors: ['site'],
+  exceptions: ['site'],
+  latency: ['site', 'pageLoad'],
+  resource: ['resources', 'workers'],
+  restart: ['timeline', 'resources', 'workers'],
+  deployment: ['timeline', 'site'],
+  dependency: ['site'],
+  other: [],
+};
+
+/** Words in the Evidences that make a chart part of the picture. */
+const MENTIONS: Array<[EvidenceChart | 'requests', RegExp]> = [
+  ['timeline', /\b(restart(s|ed)?|crash(es|ed)?|releases?|deploy(s|ed|ment)?|downtime|outages?|uptime ?robot|unavailable|went down)\b/i],
+  ['resources', /\b(cpu|memory|ram|dtu|database|db|sql|threads?|gc|garbage|leak|oom)\b/i],
+  ['workers', /\b(workers?|instances?|scal(e|ed|ing)|scale-?(in|out))\b/i],
+  ['requests', /\b([45]xx|[45]\d\d|errors?|exceptions?|fail(ed|ures?)?|latency|p9[59]|response times?|slow(er|ness)?|time ?outs?|throughput|requests?|dependenc(y|ies)|downstream)\b/i],
+  ['pageLoad', /\b(page ?loads?|page ?views?|browser|render(ing)?|lcp|load times?)\b/i],
+  ['ga', /\b(google analytics|ga4?|real users?)\b/i],
+];
+
+/**
+ * The charts worth showing for this investigation: its category's own, plus any the
+ * Evidences mention ("API" or "FE" picks the side of a request mention). Null when nothing
+ * matches, meaning show them all rather than an empty block. Pure.
+ */
+export function relevantCharts(
+  markdown: string, category: InvestigationCategory, target: InvestigationTarget,
+): ReadonlySet<EvidenceChart> | null {
+  const span = evidenceSpan(markdown);
+  const text = span ? markdown.slice(span.from, span.to) : '';
+  const site: EvidenceChart = target === 'api' ? 'api' : 'fe';
+  const out = new Set<EvidenceChart>(CATEGORY_CHARTS[category].map(c => (c === 'site' ? site : c)));
+  for (const [chart, re] of MENTIONS) {
+    if (!re.test(text)) continue;
+    if (chart !== 'requests') { out.add(chart); continue; }
+    const api = /\bapi\b/i.test(text);
+    const fe = /\b(fe|frontend|front-end)\b/i.test(text);
+    if (api) out.add('api');
+    if (fe || !api) out.add('fe');
+  }
+  return out.size ? out : null;
+}
+
 /** "20:00" SGT on whichever day puts it inside the window (a window can cross midnight). Pure. */
 function clockToMs(h: number, m: number, window: { startMs: number; endMs: number }): number | null {
   if (h > 23 || m > 59) return null;
@@ -61,11 +121,9 @@ function labelOf(line: string): string {
  * Only the Evidences section is touched; bullets without a time keep no number.
  */
 export function numberEvidence(markdown: string, window: { startMs: number; endMs: number }): { markdown: string; markers: EvidenceMarker[] } {
-  const head = EVIDENCE_HEADING.exec(markdown);
-  if (!head) return { markdown, markers: [] };
-  const from = head.index + head[0].length;
-  const next = markdown.slice(from).search(/^#{1,2} /m);
-  const to = next < 0 ? markdown.length : from + next;
+  const span = evidenceSpan(markdown);
+  if (!span) return { markdown, markers: [] };
+  const { from, to } = span;
   const markers: EvidenceMarker[] = [];
   const section = markdown.slice(from, to).split('\n').map(line => {
     const m = TIMED.exec(line);

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mergeUrlSeries } from './azureMetricChart';
+import { fmtCountTick, mergeUrlSeries } from './azureMetricChart';
 
 describe('mergeUrlSeries', () => {
   it('aligns endpoints on timestamps, not on position', () => {
@@ -43,5 +43,11 @@ describe('mergeUrlSeries', () => {
 
   it('returns nothing for no endpoints', () => {
     expect(mergeUrlSeries([])).toEqual({ rows: [], stamps: [] });
+  });
+});
+
+describe('fmtCountTick', () => {
+  it('keeps one decimal in thousands so neighbouring ticks stay distinct', () => {
+    expect([900, 1000, 1200, 1800, 2000, 12_500].map(fmtCountTick)).toEqual(['900', '1k', '1.2k', '1.8k', '2k', '12.5k']);
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { circled, numberEvidence, withEvidenceImages } from './evidence-markers';
+import { circled, numberEvidence, relevantCharts, withEvidenceImages } from './evidence-markers';
 
 describe('withEvidenceImages', () => {
   const images = [
@@ -52,5 +52,30 @@ describe('numberEvidence', () => {
     expect(numberEvidence('## Summary\nx', window)).toEqual({ markdown: '## Summary\nx', markers: [] });
     expect(circled(3)).toBe('③');
     expect(circled(21)).toBe('(21)');
+  });
+});
+
+describe('relevantCharts', () => {
+  const report = (evidences: string) => `## Summary\nCPU was fine.\n\n## Evidences\n${evidences}\n\n## Recommendations\n- Scale out the workers.`;
+  const set = (r: ReturnType<typeof relevantCharts>) => (r ? [...r].sort() : null);
+
+  it('reads only the Evidences: a word elsewhere in the report adds nothing', () => {
+    expect(set(relevantCharts(report('- **10:00 SGT · FE:** 5xx rose to 4%.'), 'errors', 'app'))).toEqual(['fe']);
+  });
+
+  it('adds what the Evidences name, and picks the API side when they say API', () => {
+    expect(set(relevantCharts(report('- **10:00 SGT · API:** P95 rose to 2 s while DB CPU hit 95%.'), 'latency', 'api')))
+      .toEqual(['api', 'pageLoad', 'resources']);
+    expect(set(relevantCharts(report('- FE and API both returned 503.'), 'other', 'app'))).toEqual(['api', 'fe']);
+  });
+
+  it('starts from the category, on the target side', () => {
+    expect(set(relevantCharts(report('- Nothing stood out.'), 'restart', 'app'))).toEqual(['resources', 'timeline', 'workers']);
+    expect(set(relevantCharts(report('- Nothing stood out.'), 'downtime', 'api'))).toEqual(['api', 'timeline']);
+  });
+
+  it('gives null (show everything) when neither the category nor the Evidences point anywhere', () => {
+    expect(relevantCharts(report('- Nothing stood out.'), 'other', 'app')).toBeNull();
+    expect(relevantCharts('No evidences heading at all.', 'other', 'app')).toBeNull();
   });
 });

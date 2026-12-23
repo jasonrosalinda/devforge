@@ -26,7 +26,7 @@ import { onInvestigationRequest } from '@/lib/investigation-request';
 import useInvestigationTelemetry, { investigationEpisodes } from '@/hooks/useInvestigationTelemetry';
 import { useGoogleAnalytics } from '@/hooks/useGoogleAnalytics';
 import { gaTarget } from '@/lib/google-analytics';
-import { EVIDENCE_HEADING, numberEvidence, withEvidenceImages } from '@/lib/evidence-markers';
+import { EVIDENCE_HEADING, numberEvidence, relevantCharts, withEvidenceImages } from '@/lib/evidence-markers';
 import { loadHtml2Canvas } from '@/hooks/useCopyElementAsImage';
 import { InvestigationCharts } from './investigation-charts';
 import { RcaSection } from '@/components/azure/rcaSection';
@@ -64,7 +64,7 @@ const REFUSAL_TITLE: Record<string, string> = {
     UNKNOWN_APP: 'No matching app',
 };
 
-type ReportTab = 'findings' | 'rca' | 'tracker';
+type ReportTab = 'findings' | 'rca' | 'tracker' | 'solution';
 
 const MAX_IMAGES = 5;
 /** "705×573" for an attachment chip, or '' when the image will not decode. */
@@ -321,6 +321,10 @@ export default function AppInvestigation() {
         () => (i ? numberEvidence(parts.findings, i) : { markdown: parts.findings, markers: [] }),
         // eslint-disable-next-line react-hooks/exhaustive-deps -- only the window matters, not the rest of the interpretation
         [parts.findings, i?.startMs, i?.endMs]);
+    // Only the charts this investigation is about: its category's, plus what the Evidences name.
+    const relevant = useMemo(
+        () => (i ? relevantCharts(parts.findings, i.category, i.target) : null),
+        [parts.findings, i?.category, i?.target]);
     // The exports carry the on-screen charts under Evidences, one picture per chart so a page
     // can break between them, and their numbered marks still match the numbered bullets.
     // Without them they go as text.
@@ -342,10 +346,14 @@ export default function AppInvestigation() {
             return markdown;
         }
     };
+    // The Solution tab shows Part 3 in the same card; a report from before it existed says so.
+    const onSolution = tab === 'solution';
+    const solutionMd = parts.solution || '_This report has no Solution part: it was written before the Solution tab existed. Run the investigation again to get one._';
+    const shownMd = onSolution ? solutionMd : evidence.markdown;
     const analysis: AnalysisState = state.status === 'running'
-        ? { status: 'running', markdown: splitInvestigationReport(state.stream).findings, error: null }
+        ? { status: 'running', markdown: splitInvestigationReport(state.stream)[onSolution ? 'solution' : 'findings'], error: null }
         : state.status === 'done'
-            ? { status: 'done', markdown: evidence.markdown, error: null }
+            ? { status: 'done', markdown: shownMd, error: null }
             : { status: 'error', markdown: '', error: state.error };
     const showReport = state.status === 'running' || state.status === 'done' || (state.status === 'error' && !!i);
     const shownHistory = useMemo(
@@ -513,10 +521,11 @@ export default function AppInvestigation() {
                                         <TabsTrigger value="findings">Findings</TabsTrigger>
                                         <TabsTrigger value="rca">RCA</TabsTrigger>
                                         <TabsTrigger value="tracker">Tracker</TabsTrigger>
+                                        <TabsTrigger value="solution">Solution</TabsTrigger>
                                     </TabsList>
                                 </Tabs>
                             }
-                            showBody={tab === 'findings' && showReport}
+                            showBody={(tab === 'findings' || onSolution) && showReport}
                             state={analysis}
                             heading="Investigation report"
                             icon={<Search className="h-4 w-4 text-primary" />}
@@ -528,13 +537,14 @@ export default function AppInvestigation() {
                             writingLabel="Writing the report…"
                             onCancel={() => void cancel()}
                             onReportClick={onReportClick}
-                            insert={i ? {
+                            insert={i && !onSolution ? {
                                 after: EVIDENCE_HEADING,
                                 node: <InvestigationCharts
                                     telemetry={telemetry.data} loading={telemetry.loading} error={telemetry.error}
                                     startMs={i.startMs} endMs={i.endMs} markers={evidence.markers}
                                     hasApi={!!app?.apiName} urMonitors={urMonitors} appKey={app?.name ?? ''} config={settings.azure}
                                     ga={gaTargetForApp ? ga : null}
+                                    relevant={relevant}
                                 />,
                             } : undefined}
                             footer={state.status === 'running'
@@ -542,23 +552,25 @@ export default function AppInvestigation() {
                                 : state.status === 'done' && state.meta && (
                                     <ReportFooter
                                         meta={state.meta}
-                                        onSave={() => void rca.exportMd('investigation', evidence.markdown)}
-                                        onPdf={() => void withCharts(evidence.markdown).then(md => rca.exportPdf('investigation', md))}
-                                        onWord={() => void withCharts(evidence.markdown).then(md => rca.exportWord('investigation', md))}
-                                        onCopy={() => void withCharts(evidence.markdown).then(md => rca.copyTeams(md))}
+                                        onSave={() => void rca.exportMd('investigation', shownMd)}
+                                        onPdf={() => void withCharts(shownMd).then(md => rca.exportPdf('investigation', md))}
+                                        onWord={() => void withCharts(shownMd).then(md => rca.exportWord('investigation', md))}
+                                        onCopy={() => void withCharts(shownMd).then(md => rca.copyTeams(md))}
                                         onReset={() => { reset(); setCurrentId(null); freshRca(); setImages([]); }}
                                         onRefreshTelemetry={() => void doRun(true)}
                                     />
                                 )}
                         >
-                    {tab === 'findings' && !showReport && (
-                        <p className="text-muted-foreground">Run an investigation to see its findings here. The RCA and Tracker tabs can be filled in before a run.</p>
+                    {(tab === 'findings' || onSolution) && !showReport && (
+                        <p className="text-muted-foreground">{onSolution
+                            ? 'Run an investigation to see its solution here: the fix taken through the SDLC (ticket, requirements, design, plan, security, tests, observability, release and effort), or a note that nothing needs to change.'
+                            : 'Run an investigation to see its findings here. The RCA and Tracker tabs can be filled in before a run.'}</p>
                     )}
                 {/* RCA and Tracker, in App Health Check's format. Mounted throughout (hidden
                     on Findings, and while the card is collapsed) so edits survive; keyed per
                     app so another app's draft never carries over. A finished investigation's
                     RCA part fills the blank fields. */}
-                    <div className={tab === 'findings' ? 'hidden' : '-mx-4'}>
+                    <div className={tab === 'findings' || onSolution ? 'hidden' : '-mx-4'}>
                     <RcaSection
                         key={`${app.name}:${rcaFormKey}`}
                         view={tab === 'tracker' ? 'tracker' : 'rca'}

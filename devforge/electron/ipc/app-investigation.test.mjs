@@ -501,6 +501,19 @@ describe('buildInvestigationPrompt', () => {
         expect(prompt).not.toContain('Files on disk are the checked-out branch');
     });
 
+    it('keeps the findings on the question and asks for a Solution part through the SDLC', () => {
+        expect(prompt).toContain('Write THREE parts, in this order.');
+        expect(prompt).toMatch(/RELEVANCE comes first\. Everything in Part 1 serves the engineer's question/);
+        expect(prompt).toContain('Open with the direct answer to the question');
+        expect(prompt).toContain('**Ruled out:**');
+        expect(prompt).toContain('"# Solution: <short name of the fix>"');
+        expect(prompt).toContain('"# Solution: No change needed"');
+        for (const h of ['## 1. Ticket', '## 2. Requirements', '## 3. Design', '## 4. Implementation Plan', '## 5. Security',
+            '## 6. Testing', '## 7. Observability', '## 8. Release & Rollback', '## 9. Effort']) expect(prompt).toContain(h);
+        expect(prompt).toContain('Then Part 3: the Solution');
+        expect(FOLLOW_UP_INSTRUCTION).toContain('AFTER Part 3 (after the Solution)');
+    });
+
     it('gives the agent UptimeRobot downtime and uses it as the RCA period', () => {
         const uptime = cleanUptimeIncidents([
             { monitor: 'MIMS CPD', start: sgt(2026, 11, 6, 14, 5), end: sgt(2026, 11, 6, 14, 20), reason: 'Connection Timeout' },

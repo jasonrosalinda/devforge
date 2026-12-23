@@ -153,6 +153,11 @@ const TOOLTIP_ORDER: Record<string, number> = {
   avail: 8,
 };
 
+/** Count-axis tick: one decimal in thousands, so 1,200 and 1,800 do not both round to a whole "k". */
+export function fmtCountTick(v: number): string {
+  return v >= 1000 ? `${Number((v / 1000).toFixed(1))}k` : String(v);
+}
+
 function formatTick(isoStr: string, spanMs: number): string {
   const d = new Date(isoStr);
   const parts = new Intl.DateTimeFormat('en-GB', {
@@ -222,6 +227,50 @@ export function SeriesChart({
         )}
         <Area type="monotone" dataKey="m" name={singleValued ? name : (lineLabels?.m ?? `${name} Max`)} stroke={color} fill={`url(#${gid})`} strokeWidth={2} dot={false} isAnimationActive={false} />
       </AreaChart>
+    </ResponsiveContainer>
+  );
+}
+
+/**
+ * GA page views (area, left axis) and page load (line, right axis) in one chart. Page load
+ * may be hourly under minute views, so its gaps are bridged rather than drawn as drops.
+ */
+export function GaChart({
+  rows, loadFormatter, loadAxisFormatter, viewsColor, loadColor, height = 150, syncId,
+}: {
+  rows: Array<{ t: string; views: number; loadMs: number | null }>;
+  loadFormatter: (v: number) => string;
+  loadAxisFormatter: (v: number) => string;
+  viewsColor: string;
+  loadColor: string;
+  height?: number;
+  syncId?: string | undefined;
+}) {
+  if (rows.length < 2) return null;
+  const spanMs = new Date(rows[rows.length - 1]!.t).getTime() - new Date(rows[0]!.t).getTime();
+  const hasLoad = rows.some(r => r.loadMs != null);
+  return (
+    <ResponsiveContainer width="100%" height={height} debounce={100}>
+      <ComposedChart data={rows} {...syncProps(syncId)} margin={{ top: 4, right: hasLoad ? 0 : 12, bottom: 0, left: 0 }}>
+        <defs>
+          <linearGradient id="gGaViews" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="5%"  stopColor={viewsColor} stopOpacity={0.3} />
+            <stop offset="95%" stopColor={viewsColor} stopOpacity={0} />
+          </linearGradient>
+        </defs>
+        <XAxis dataKey="t" tickFormatter={(v: string) => formatTick(v, spanMs)} tick={{ fill: UI.textMuted, fontSize: 10 }} minTickGap={40} />
+        <YAxis yAxisId="views" tick={{ fill: viewsColor, fontSize: 10 }} tickFormatter={fmtCountTick} width={40} />
+        {hasLoad && <YAxis yAxisId="load" orientation="right" tick={{ fill: loadColor, fontSize: 10 }} tickFormatter={loadAxisFormatter} width={44} />}
+        <Tooltip
+          contentStyle={{ background: UI.surface, border: `1px solid ${UI.border}`, borderRadius: 6, fontSize: 12 }}
+          labelStyle={{ color: UI.textMuted }}
+          formatter={(val: unknown, key: unknown) => [key === 'GA page load' ? loadFormatter(Number(val)) : Number(val).toLocaleString(), String(key)]}
+          labelFormatter={(label: unknown) => new Date(String(label)).toLocaleString('en-GB', { ...SGT, day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })}
+        />
+        <ReleaseMarkers stamps={rows.map(r => r.t)} yAxisId="views" />
+        <Area yAxisId="views" type="monotone" dataKey="views" name="GA page views" stroke={viewsColor} fill="url(#gGaViews)" strokeWidth={1.2} dot={false} isAnimationActive={false} />
+        {hasLoad && <Line yAxisId="load" type="monotone" dataKey="loadMs" name="GA page load" stroke={loadColor} strokeWidth={2} dot={false} connectNulls isAnimationActive={false} />}
+      </ComposedChart>
     </ResponsiveContainer>
   );
 }
@@ -397,7 +446,7 @@ export function EndpointSeriesChart({
             and quietest endpoint in a top-10 set is routinely two orders of magnitude. */}
         <YAxis
           tick={{ fill: UI.textMuted, fontSize: 10 }}
-          tickFormatter={(v: number) => v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)}
+          tickFormatter={fmtCountTick}
           width={45}
         />
         <Tooltip
@@ -558,7 +607,7 @@ export function EndpointPerfChart({
         <YAxis
           yAxisId="count"
           tick={{ fill: UI.textMuted, fontSize: 10 }}
-          tickFormatter={(v: number) => v >= 1000 ? `${Math.round(v / 1000)}k` : String(v)}
+          tickFormatter={fmtCountTick}
           width={42}
         />
         {/* Right: milliseconds. Separate axis, not a second series on the count axis —

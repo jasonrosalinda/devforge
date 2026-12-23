@@ -180,7 +180,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
             return () => ipcRenderer.removeListener('monitor:check-now', fn);
         },
         onOpenPage: (cb) => {
-            const fn = (_e, target) => cb(target);
+            const fn = (_e, target, appKey) => cb(target, appKey);
             ipcRenderer.on('monitor:open-page', fn);
             return () => ipcRenderer.removeListener('monitor:open-page', fn);
         },

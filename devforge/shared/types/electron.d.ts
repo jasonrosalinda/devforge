@@ -224,13 +224,13 @@ export interface IElectronAPI {
         /** Create (true) or tear down (false) the tray and worker. Idempotent. */
         setEnabled(enabled: boolean): Promise<void>;
         /** Raise a desktop notification. Called by the worker. `open` is where a click
-         *  lands; defaults to App Health Check. */
-        alert(opts: { title: string; body: string; open?: MonitorOpenTarget }): Promise<void>;
+         *  lands; defaults to App Health Check, on `appKey` when the alert is about one app. */
+        alert(opts: { title: string; body: string; open?: MonitorOpenTarget; appKey?: string }): Promise<void>;
         /** Tray menu → Check now. Returns an unsubscribe. */
         onCheckNow(cb: () => void): () => void;
         /** An alert or tray item was clicked: open its page. Main window only.
          *  Returns an unsubscribe. */
-        onOpenPage(cb: (target: MonitorOpenTarget) => void): () => void;
+        onOpenPage(cb: (target: MonitorOpenTarget, appKey?: string) => void): () => void;
     };
 
     // ipapi.is — bot/crawler/datacenter reputation lookup (proxied through main)

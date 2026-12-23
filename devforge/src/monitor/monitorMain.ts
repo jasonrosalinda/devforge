@@ -98,7 +98,7 @@ async function tick() {
       const health = trackFetch(fetchHealth[key], error);
       fetchHealth[key] = health.next;
       if (health.line) {
-        await window.electronAPI.backgroundMonitor.alert({ title: `${label} — monitor`, body: health.line });
+        await window.electronAPI.backgroundMonitor.alert({ title: `${label} — monitor`, body: health.line, appKey: key });
       }
       // A failed fetch keeps the last snapshot, so the next good one is diffed
       // against real data instead of alerting on everything as if new.
@@ -120,7 +120,7 @@ async function tick() {
       const lines = diffApp(previous[key], next);
       previous[key] = next;
       if (lines.length) {
-        await window.electronAPI.backgroundMonitor.alert({ title: `${label} — health alert`, body: lines.join('\n') });
+        await window.electronAPI.backgroundMonitor.alert({ title: `${label} — health alert`, body: lines.join('\n'), appKey: key });
       }
       if (m.type === 'appservice' && Date.now() - (eventLastPoll[key] ?? 0) >= EVENT_POLL_MS) {
         const nowMs = Date.now();
@@ -136,7 +136,7 @@ async function tick() {
         const events = diffEvents(eventWatch[key], restarts, snat);
         eventWatch[key] = events.next;
         if (events.lines.length) {
-          await window.electronAPI.backgroundMonitor.alert({ title: `${label} — health alert`, body: events.lines.join('\n') });
+          await window.electronAPI.backgroundMonitor.alert({ title: `${label} — health alert`, body: events.lines.join('\n'), appKey: key });
         }
         // Checked against the old start first, so nothing between the two is lost; then re-read from the new one.
         if (win.moved) eventWatch[key] = rebase(eventWatch[key]!, await restartsFrom(win.anchorMs));
@@ -198,6 +198,7 @@ async function checkReleases(azure: AzureSettings, keys: string[]): Promise<void
         await window.electronAPI.backgroundMonitor.alert({
           title: `${label} — ${when} release regressed`,
           body: releaseAlertBody(outcome.result.rows, outcome.result.newTypes),
+          appKey,
         });
       } else if (outcome.kind === 'error') {
         console.warn(`[monitor] ${wkey}: release verdict failed`, outcome.message);

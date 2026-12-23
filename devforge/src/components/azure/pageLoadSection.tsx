@@ -139,6 +139,8 @@ export function PageLoadRows({
   const error = hasError(pageViews) ? pageViews.error : null;
   const pv = pageViews && !hasError(pageViews) ? pageViews : null;
   const has = !!pv && pv.views > 0;
+  // Fetched and came back empty, failed or unconfigured (null): nothing to show, so no row.
+  if (!loading && !has && pageViews !== undefined) return null;
 
   const cell = (label: string, value: React.ReactNode, color: string | undefined, title: string | undefined, skeletonW: number) => (
     <td className="text-right tabular-nums" title={title}>

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { perfChartRows, perfSummary, perfTotals, hasPerfData, msColor, depTotals, depChartRows, depKey, chartTotals, botShareLabel } from './performance';
+import { perfChartRows, perfSummary, perfTotals, hasPerfData, msColor, depTotals, depChartRows, depKey, chartTotals, botShareLabel, lastDataEndMs } from './performance';
 import { UI } from '@/lib/chart-colors';
 import type { EndpointPerfRow, EndpointPerformance } from '@shared/types/azureMetrics.types';
 
@@ -248,5 +248,28 @@ describe('botShareLabel', () => {
     expect(botShareLabel(0, 50)).toBe('0%');
     expect(botShareLabel(2, 1000)).toBe('<1%');
     expect(botShareLabel(0, 0)).toBe('');
+  });
+});
+
+describe('lastDataEndMs', () => {
+  const at = (iso: string) => Date.parse(iso);
+  const rows = perfChartRows([
+    pt({ t: '2026-12-23T05:30:00Z', count: 10 }),
+    pt({ t: '2026-12-23T05:45:00Z', count: 4 }),
+    pt({ t: '2026-12-23T06:00:00Z', count: 0 }),
+  ]);
+
+  it('ends at the close of the last bucket that has requests, skipping empty trailing ones', () => {
+    expect(lastDataEndMs(rows, '15m', at('2026-12-23T07:00:00Z'))).toBe(at('2026-12-23T06:00:00Z'));
+  });
+
+  it('caps a live last bucket at now', () => {
+    expect(lastDataEndMs(rows, '15m', at('2026-12-23T05:52:00Z'))).toBe(at('2026-12-23T05:52:00Z'));
+  });
+
+  it('reads hour and day bins, and gives null when nothing has requests', () => {
+    expect(lastDataEndMs(rows, '1h', at('2026-12-24T00:00:00Z'))).toBe(at('2026-12-23T06:45:00Z'));
+    expect(lastDataEndMs(rows, '1d', at('2026-12-30T00:00:00Z'))).toBe(at('2026-12-24T05:45:00Z'));
+    expect(lastDataEndMs(perfChartRows([pt({ t: '2026-12-23T05:30:00Z' })]), '15m')).toBeNull();
   });
 });

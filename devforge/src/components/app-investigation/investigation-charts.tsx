@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { UptimeRobotMonitor } from '@/hooks/useUptimeRobotMonitor';
 import type { InvestigationTelemetry } from '@/hooks/useInvestigationTelemetry';
-import type { EvidenceMarker } from '@/lib/evidence-markers';
+import type { EvidenceChart, EvidenceMarker } from '@/lib/evidence-markers';
 import { circled } from '@/lib/evidence-markers';
 import { CHART_COLORS } from '@/lib/chart-colors';
 import { CombinedChart, MetricLegend, WorkerCountChart } from '@/components/azure/azureMetricChart';
@@ -25,7 +25,7 @@ const GRAIN_LABEL: Record<string, string> = { PT1M: '1-minute', PT5M: '5-minute'
  * Incident Timeline, CPU / memory / DB chart and the Frontend and API request charts — on
  * the same data the card fetches, with each numbered Evidences bullet marked at its moment.
  */
-export function InvestigationCharts({ telemetry, loading, error, startMs, endMs, markers, hasApi, urMonitors, appKey, config, ga }: {
+export function InvestigationCharts({ telemetry, loading, error, startMs, endMs, markers, hasApi, urMonitors, appKey, config, ga, relevant }: {
   telemetry: InvestigationTelemetry | null;
   loading: boolean;
   error: string | null;
@@ -38,8 +38,11 @@ export function InvestigationCharts({ telemetry, loading, error, startMs, endMs,
   config: unknown;
   /** Google Analytics for the window; null when the app has no GA set up. */
   ga: GaState | null;
+  /** The charts this investigation is about (relevantCharts); the rest fold behind a button. Null shows all. */
+  relevant: ReadonlySet<EvidenceChart> | null;
 }) {
   const [hidden, setHidden] = useState<ReadonlySet<string>>(new Set());
+  const [showAll, setShowAll] = useState(false);
   if (loading) {
     return (
       <div className="my-3 flex flex-col gap-2" aria-busy="true">
@@ -83,6 +86,21 @@ export function InvestigationCharts({ telemetry, loading, error, startMs, endMs,
   const fePerf = metrics.requestInsights?.performance;
   const apiPerf = metrics.apiRequestInsights?.performance;
   const pv = metrics.pageViews && !('error' in metrics.pageViews) && metrics.pageViews.views > 0 ? metrics.pageViews : null;
+  // Charts that have data, by name, so the fold can say what it holds.
+  const available: Array<[EvidenceChart, string]> = [
+    ['timeline', 'Incident timeline'],
+    ['resources', 'CPU / memory'],
+    ...(workers.some(r => r.fe != null) ? [['workers', 'Workers'] as [EvidenceChart, string]] : []),
+    ...(fePerf ? [['fe', hasApi ? 'Frontend' : 'Requests'] as [EvidenceChart, string]] : []),
+    ...(hasApi && apiPerf ? [['api', 'API'] as [EvidenceChart, string]] : []),
+    ...(pv ? [['pageLoad', 'Page load'] as [EvidenceChart, string]] : []),
+    ...(ga && (ga.report || ga.loading || ga.error) ? [['ga', 'Google Analytics'] as [EvidenceChart, string]] : []),
+  ];
+  // Folding only when it leaves something on screen and hides something.
+  const canFold = !!relevant && available.some(([k]) => relevant.has(k)) && available.some(([k]) => !relevant.has(k));
+  const fold = canFold && !showAll ? relevant : null;
+  const show = (k: EvidenceChart) => available.some(([a]) => a === k) && (!fold || fold.has(k));
+  const folded = fold ? available.filter(([k]) => !fold.has(k)).map(([, name]) => name) : [];
   return (
     <ReleaseMarkersContext.Provider value={{ fe: releases?.fe?.events ?? [], api: releases?.api?.events ?? [], hasApi, evidence: markers }}>
       <section aria-label="Evidence charts" className="my-3 flex flex-col gap-3 rounded-md border border-border p-3 not-prose">
@@ -91,18 +109,18 @@ export function InvestigationCharts({ telemetry, loading, error, startMs, endMs,
           App Health Check's charts for this window, {GRAIN_LABEL[granularity] ?? granularity} buckets
           {markers.length > 0 && <> · {circled(1)}{markers.length > 1 ? `–${circled(markers.length)}` : ''} mark the evidence below</>}
         </div>
-        <div data-evidence-chart="Incident timeline">
+        {show('timeline') && <div data-evidence-chart="Incident timeline">
           <IncidentTimeline lanes={lanes} startMs={startMs} endMs={endMs} />
-        </div>
-        <div data-evidence-chart="CPU, memory and database">
+        </div>}
+        {show('resources') && <div data-evidence-chart="CPU, memory and database">
           <CombinedChart
             cpu={metrics.cpu} memory={metrics.memory} dbCpu={metrics.dbCpu} dbMemory={metrics.dbMemory}
             downtimeIntervals={metrics.availability?.downtimeIntervals ?? []} urDowntimeIntervals={urDowntimeIntervals}
             hiddenMetrics={hidden} syncId={SYNC_ID} height={220}
           />
           <MetricLegend items={legend} hidden={hidden} onToggle={toggle} />
-        </div>
-        {workers.some(r => r.fe != null) && (
+        </div>}
+        {show('workers') && (
           <div data-evidence-chart="Workers serving requests">
             <div className="text-xs font-bold text-muted-foreground">
               Workers serving requests
@@ -115,27 +133,27 @@ export function InvestigationCharts({ telemetry, loading, error, startMs, endMs,
             <WorkerCountChart rows={workers} syncId={SYNC_ID} />
           </div>
         )}
-        {fePerf && (
+        {show('fe') && fePerf && (
           <div data-evidence-chart={hasApi ? 'Frontend requests' : 'Requests'}>
             <div className="text-xs font-bold text-muted-foreground">{hasApi ? 'Frontend' : 'Requests'}</div>
             <PerformanceChart perf={fePerf} fmtMs={fmtDuration} syncId={SYNC_ID} selected={null} drillHint={false} />
             <DownstreamFailures appKey={appKey} site="fe" config={config} startIso={new Date(startMs).toISOString()} endIso={new Date(endMs).toISOString()} />
           </div>
         )}
-        {hasApi && apiPerf && (
+        {show('api') && apiPerf && (
           <div data-evidence-chart="API requests">
             <div className="text-xs font-bold text-muted-foreground">API</div>
             <PerformanceChart perf={apiPerf} fmtMs={fmtDuration} syncId={SYNC_ID} selected={null} drillHint={false} />
             <DownstreamFailures appKey={appKey} site="api" config={config} startIso={new Date(startMs).toISOString()} endIso={new Date(endMs).toISOString()} />
           </div>
         )}
-        {pv && (
+        {show('pageLoad') && pv && (
           <div data-evidence-chart="Page load (App Insights)">
             <div className="text-xs font-bold text-muted-foreground">Page load · App Insights</div>
             <PageLoadPanel pv={pv} syncId={SYNC_ID} />
           </div>
         )}
-        {ga && (ga.report || ga.loading || ga.error) && (
+        {show('ga') && ga && (
           <div data-evidence-chart="Google Analytics">
             <div className="text-xs font-bold text-muted-foreground">Google Analytics · real users</div>
             {ga.report
@@ -144,6 +162,11 @@ export function InvestigationCharts({ telemetry, loading, error, startMs, endMs,
                 ? <SkeletonBlock className="w-full rounded-md" style={{ height: 130 }} />
                 : <p className="text-[11px] text-muted-foreground">Google Analytics unavailable: {ga.error}</p>}
           </div>
+        )}
+        {canFold && (
+          <button type="button" onClick={() => setShowAll(v => !v)} className="self-start text-[11px] text-primary hover:underline">
+            {showAll ? 'Show only the charts this investigation is about' : `Show ${folded.length} more chart${folded.length === 1 ? '' : 's'}: ${folded.join(', ')}`}
+          </button>
         )}
       </section>
     </ReleaseMarkersContext.Provider>

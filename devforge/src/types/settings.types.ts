@@ -38,9 +38,8 @@ export interface AzureAppEntry {
   apiSourcePath?: string;   // same, for the API when separate
   // Google Analytics 4 (optional) — real-user page views and page-load time
   ga4ServiceAccountId?: string;  // GoogleServiceAccount.id from Settings → Google
-  ga4PropertyId?: string;        // numeric property ID (GA Admin → Property details)
-  ga4HostName?: string;          // only this host, when one property spans several sites
-  ga4PageLoadMetric?: string;    // custom event metric API name, e.g. "customEvent:page_load_time"
+  ga4FilterDimension?: string;   // GA API dimension that separates this app's rows, e.g. "customEvent:SITE_SECTION" or "hostName"
+  ga4FilterValue?: string;       // this app's value of it, e.g. "MIMS_EDUCATION"
 }
 
 /** Used wherever an app has no explicit `sloMs`. One second is the common
@@ -87,6 +86,10 @@ export interface GoogleServiceAccount {
   id: string;
   label: string;
   json: string;
+  /** GA4 property of every app using this account (GA Admin → Property details). */
+  propertyId?: string;
+  /** Page-load metric (customEvent:<param>); blank = page views only. */
+  pageLoadMetric?: string;
 }
 
 export interface GoogleSettings {

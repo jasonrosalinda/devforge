@@ -1,6 +1,7 @@
 import { useMemo, useEffect } from 'react';
-import { AppDropdown } from './appDropdown';
-import { C, GRANULARITIES, inputStyle, nowDt } from './styles';
+import { RefreshCw, Repeat } from 'lucide-react';
+import { GRANULARITIES, fieldLabelStyle, inputStyle, nowDt, toggleStyle } from './styles';
+import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 
@@ -54,22 +55,36 @@ export function ControlBar(props: Props) {
   }, [spanHours, granularity, setGranularity]);
 
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+    // Groups wrap as whole units; Refresh stays pinned right.
+    <div style={{ display: 'flex', alignItems: 'center', gap: 16, rowGap: 10, flexWrap: 'wrap' }}>
       {!notConfigured && (
-        <AppDropdown selected={effectiveSelected} allKeys={allAppKeys} onChange={onSelectedChange} labels={appLabels ?? {}} />
+        // One app at a time. A tray alert, Home or a link can still open several; the
+        // trigger then reads "N apps" until one is picked.
+        <Select value={effectiveSelected.length === 1 ? effectiveSelected[0] ?? '' : ''} onValueChange={k => onSelectedChange([k])}>
+          <Hint label="Choose which app service to chart">
+            <SelectTrigger aria-label="App" className="h-8 min-w-[120px] w-auto gap-2 text-sm px-3">
+              <SelectValue placeholder={`${effectiveSelected.length} apps`} />
+            </SelectTrigger>
+          </Hint>
+          <SelectContent>
+            {allAppKeys.map(k => <SelectItem key={k} value={k} className="text-sm">{appLabels?.[k] || k}</SelectItem>)}
+          </SelectContent>
+        </Select>
       )}
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 12, color: C.textSub }}>From:</span>
+      <div style={group}>
+        <span style={fieldLabelStyle}>From</span>
         <input
           type="datetime-local"
+          aria-label="From"
           value={startDt}
           onChange={e => setStartDt(e.target.value)}
           style={inputStyle}
         />
-        <span style={{ fontSize: 12, color: C.textSub }}>To:</span>
+        <span style={fieldLabelStyle}>to</span>
         <input
           type="datetime-local"
+          aria-label="To"
           value={endDt}
           onChange={e => setEndDt(e.target.value)}
           disabled={autoReload}
@@ -80,26 +95,18 @@ export function ControlBar(props: Props) {
         <button
           onClick={() => setEndDt(nowDt())}
           disabled={autoReload}
-          style={{
-            padding: '4px 8px',
-            borderRadius: 6,
-            border: `1px solid ${C.border}`,
-            background: C.btnBg,
-            color: C.textSub,
-            fontSize: 11,
-            cursor: autoReload ? 'not-allowed' : 'pointer',
-            opacity: autoReload ? 0.4 : 1,
-          }}
+          style={{ ...toggleStyle(false), ...(autoReload ? { cursor: 'not-allowed', opacity: 0.4 } : {}) }}
         >
           Now
         </button>
         </Hint>
+      </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-          <span style={{ fontSize: 11, color: C.textMuted }}>Interval:</span>
+      <div style={group}>
+          <span style={fieldLabelStyle}>Interval</span>
           <Select value={granularity} onValueChange={setGranularity}>
             <Hint label="Metric bucket size. Finer intervals are greyed out when the range is too long for them.">
-              <SelectTrigger aria-label="Interval" className="h-7 w-[72px] text-xs px-2">
+              <SelectTrigger aria-label="Interval" className="h-8 w-[72px] text-xs px-2">
                 <SelectValue />
               </SelectTrigger>
             </Hint>
@@ -114,58 +121,27 @@ export function ControlBar(props: Props) {
               })}
             </SelectContent>
           </Select>
-        </div>
+      </div>
 
+      <div style={group}>
         <Hint label={autoReload
           ? `Auto reload on — fetches up to now every ${GRANULARITIES.find(g => g.value === granularity)?.label ?? 'interval'}. Click to stop.`
           : 'Fetch up to now once per interval, with the end time following the current time'}>
-        <button
-          onClick={() => setAutoReload(!autoReload)}
-          aria-pressed={autoReload}
-          style={{
-            padding: '3px 8px',
-            borderRadius: 5,
-            border: `1px solid ${autoReload ? C.btnActive : C.border}`,
-            background: autoReload ? `${C.btnActive}22` : 'none',
-            color: autoReload ? C.accent : C.textSub,
-            fontSize: 11,
-            cursor: 'pointer',
-          }}
-        >
-          Auto reload
+        <button onClick={() => setAutoReload(!autoReload)} aria-pressed={autoReload} style={toggleStyle(autoReload)}>
+          <Repeat size={12} /> Auto reload
         </button>
         </Hint>
 
         {children}
-
-        <Hint label={loading ? 'Fetching metrics from Azure Monitor…' : 'Fetch metrics for the selected apps and time range'}>
-        <button
-          onClick={onFetch}
-          disabled={fetchDisabled}
-          style={{
-            padding: '5px 8px',
-            borderRadius: 6,
-            border: 'none',
-            background: 'none',
-            color: fetchDisabled ? C.textMuted : C.primary,
-            fontSize: 16,
-            cursor: fetchDisabled ? 'not-allowed' : 'pointer',
-            display: 'flex', alignItems: 'center',
-            opacity: fetchDisabled ? 0.4 : 1,
-            pointerEvents: fetchDisabled ? 'none' : undefined,
-          }}
-        >
-          {loading ? (
-            <span style={{
-              display: 'inline-block', width: 14, height: 14,
-              border: `2px solid ${C.textMuted}`, borderTopColor: C.accent,
-              borderRadius: '50%', animation: 'spin 0.8s linear infinite',
-            }} />
-          ) : '↻'}
-        </button>
-        </Hint>
       </div>
 
+      <Hint className="ml-auto" label={loading ? 'Fetching metrics from Azure Monitor…' : 'Fetch metrics for the selected apps and time range'}>
+        <Button size="sm" onClick={onFetch} disabled={fetchDisabled}>
+          <RefreshCw className={loading ? 'animate-spin' : undefined} /> {loading ? 'Fetching…' : 'Refresh'}
+        </Button>
+      </Hint>
     </div>
   );
 }
+
+const group: React.CSSProperties = { display: 'flex', alignItems: 'center', gap: 6 };

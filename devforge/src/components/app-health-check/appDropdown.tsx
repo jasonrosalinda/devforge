@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { C } from './styles';
+import { C, CONTROL_H } from './styles';
 import { Hint } from '@/components/ui/hint';
 
 type Props = {
@@ -29,7 +29,8 @@ export function AppDropdown({ selected, allKeys, onChange, labels = {} }: Props)
       <button
         onClick={() => setOpen(o => !o)}
         style={{
-          padding: '5px 14px',
+          height: CONTROL_H,
+          padding: '0 12px',
           borderRadius: 6,
           border: `1px solid ${C.border}`,
           background: C.btnBg,

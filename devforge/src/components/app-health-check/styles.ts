@@ -67,8 +67,24 @@ export function nowDt(): string {
   return toDatetimeLocal(new Date());
 }
 
+/** One height for every control in the bar, matching the house Button size="sm" (h-8). */
+export const CONTROL_H = 32;
+
+/** Muted field label in the control bar ("Interval", "Compare"). */
+export const fieldLabelStyle: React.CSSProperties = { fontSize: 11, color: C.textMuted, whiteSpace: 'nowrap' };
+
+/** Toggle button in the control bar (Auto reload, Incident mode); `on` paints it active. */
+export const toggleStyle = (on: boolean): React.CSSProperties => ({
+  height: CONTROL_H, padding: '0 10px', borderRadius: 6, fontSize: 12, cursor: 'pointer',
+  border: `1px solid ${on ? C.btnActive : C.border}`,
+  background: on ? `${C.btnActive}22` : 'none',
+  color: on ? C.accent : C.textSub,
+  display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap',
+});
+
 export const inputStyle: React.CSSProperties = {
-  padding: '4px 8px',
+  height: CONTROL_H,
+  padding: '0 8px',
   borderRadius: 6,
   border: `1px solid ${C.border}`,
   background: C.btnBg,

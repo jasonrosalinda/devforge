@@ -1,4 +1,5 @@
 import type { AppSettings } from '@/types/settings.types';
+import { migrateGaSettings } from '@/lib/google-analytics';
 
 const STORAGE_KEY = 'devforge_settings_v1';
 const PASSPHRASE = 'devforge-settings-aes-v1';
@@ -62,12 +63,14 @@ async function decrypt(encoded: string): Promise<string> {
 }
 
 function withDefaults(parsed: Partial<AppSettings>): AppSettings {
+  const azure = { ...DEFAULT_SETTINGS.azure, ...parsed.azure };
+  const ga = migrateGaSettings(azure.apps, { ...DEFAULT_SETTINGS.google, ...parsed.google });
   return {
-    azure: { ...DEFAULT_SETTINGS.azure, ...parsed.azure },
+    azure: { ...azure, apps: ga.apps },
     apiKeys: { ...DEFAULT_SETTINGS.apiKeys, ...parsed.apiKeys },
     atlassian: { ...DEFAULT_SETTINGS.atlassian, ...parsed.atlassian },
     backgroundMonitor: { ...DEFAULT_SETTINGS.backgroundMonitor, ...parsed.backgroundMonitor },
-    google: { ...DEFAULT_SETTINGS.google, ...parsed.google },
+    google: ga.google,
   };
 }
 

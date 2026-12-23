@@ -3,9 +3,9 @@ import { ChevronDown, ChevronRight } from 'lucide-react';
 import type { GaReport } from '@shared/types/googleAnalytics.types';
 import { useSettings } from '@/context/settings-context';
 import { useGoogleAnalytics } from '@/hooks/useGoogleAnalytics';
-import { gaLoadSeries, gaTarget, gaViewsSeries, grainLabel } from '@/lib/google-analytics';
+import { gaChartRows, gaTarget, grainLabel } from '@/lib/google-analytics';
 import { UI, PERF_COLORS } from '@/lib/chart-colors';
-import { SeriesChart } from './azureMetricChart';
+import { GaChart } from './azureMetricChart';
 import { CellSkeleton, PanelSkeleton } from './loadingSkeleton';
 import { fmtLoad, fmtLoadAxis, loadColor, PAGE_LOAD_POOR_MS } from './pageLoadSection';
 import { formatSgt } from './rcaHtml';
@@ -16,8 +16,6 @@ const hhmm = (ms: number) => formatSgt(ms).slice(11, 16);
 /** The GA charts, peak line, slowest pages and caveats. Shared by the Health Check card and App Investigation. */
 export function GaPanel({ report, syncId }: { report: GaReport; syncId?: string | undefined }) {
   const { summary: s } = report;
-  const load = gaLoadSeries(report);
-  const views = gaViewsSeries(report);
   return (
     <div style={{ fontSize: 10, padding: '2px 8px 4px' }} className="flex flex-col gap-1.5">
       {report.lagFromMs != null && (
@@ -29,7 +27,6 @@ export function GaPanel({ report, syncId }: { report: GaReport; syncId?: string 
       {report.unitNote && <div style={{ color: UI.textDim }}>{report.unitNote}</div>}
 
       {report.hasLoad && (
-        <>
           <div>
             {s.peak
               ? <>
@@ -40,18 +37,12 @@ export function GaPanel({ report, syncId }: { report: GaReport; syncId?: string 
                 </>
               : <span style={{ color: UI.textDim }}>No bucket has 10+ page-load samples, so no peak is claimed.</span>}
           </div>
-          {load.length > 1 && (
-            <SeriesChart series={load} color={PERF_COLORS.line} name="GA page load" height={130} syncId={syncId}
-              valueFormatter={fmtLoad} axisFormatter={fmtLoadAxis} yAxisWidth={44} />
-          )}
-        </>
       )}
 
-      {views.length > 1 && (
-        <SeriesChart series={views} color={VIEWS_COLOR} name="GA page views" height={90} syncId={syncId} />
-      )}
+      <GaChart rows={gaChartRows(report)} loadFormatter={fmtLoad} loadAxisFormatter={fmtLoadAxis}
+        viewsColor={VIEWS_COLOR} loadColor={PERF_COLORS.line} height={report.hasLoad ? 150 : 90} syncId={syncId} />
       <div style={{ color: UI.textDim }}>
-        {grainLabel(s.grainMinutes)} buckets · GA4 property {report.propertyId}{report.hostName ? ` · ${report.hostName}` : ''}
+        {grainLabel(s.grainMinutes)} buckets{report.hasLoad && s.loadGrainMinutes > s.grainMinutes && ` (page load ${grainLabel(s.loadGrainMinutes)}: GA gives no per-minute sample count)`} · GA4 property {report.propertyId}{report.filterDimension ? ` · only ${report.filterDimension} = ${report.filterValue}` : ''}
         {report.hasLoad ? ` · page load = ${report.metric} (all GA-tagged visitors)` : ' · no page-load metric set for this app, views only'}
         {report.timeZone !== 'Asia/Singapore' && ` · converted from ${report.timeZone}`}
       </div>
@@ -97,6 +88,8 @@ export function GaRows({ appKey, rangeStart, rangeEnd, syncId }: {
   const { report, loading, error } = useGoogleAnalytics(target, startMs, endMs, requested);
   const s = report?.summary;
   const has = !!report && report.totals.views > 0;
+  // No GA set up for this app, or fetched and came back empty or failed: no row.
+  if (!target || (!loading && !has && (!!report || !!error))) return null;
 
   const cell = (label: string, value: React.ReactNode, color: string | undefined, title: string) => (
     <td className="text-right tabular-nums" title={title}>
@@ -126,9 +119,7 @@ export function GaRows({ appKey, rangeStart, rangeEnd, syncId }: {
       {expanded && (
         <tr>
           <td colSpan={4} style={{ paddingTop: 2, paddingBottom: 6 }}>
-            {!target
-              ? <span className="text-[10px] text-muted-foreground italic">Set a service account and GA4 property for this app in Settings → Services → Google Analytics.</span>
-              : loading && !report
+            {loading && !report
                 ? <PanelSkeleton rows={3} chartHeight={130} />
                 : error
                   ? <span className="text-[10px] text-destructive">{error}</span>

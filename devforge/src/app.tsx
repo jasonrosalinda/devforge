@@ -42,13 +42,14 @@ export default function App() {
 
   // A clicked tray alert or tray item. The request goes first so a tab that mounts
   // from this open still picks it up.
-  useEffect(() => window.electronAPI?.backgroundMonitor?.onOpenPage(target => {
+  useEffect(() => window.electronAPI?.backgroundMonitor?.onOpenPage((target, appKey) => {
     if (target === 'telemetry') {
       openPage(TELEMETRY_PAGE);
     } else if (target === 'pagespeed') {
       openPage(PAGESPEED_PAGE);
     } else {
-      requestHealthCheckReload();
+      // The picker is single-select: an alert about one app opens on that app.
+      requestHealthCheckReload(appKey ? { appKeys: [appKey] } : {});
       openPage(HEALTH_CHECK_PAGE);
     }
   }), [openPage]);

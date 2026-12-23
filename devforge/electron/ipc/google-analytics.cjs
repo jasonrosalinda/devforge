@@ -143,28 +143,26 @@ function metricParam(metric) {
 
 function loadMetrics(metric) {
   const p = metricParam(metric);
-  // shortcut: count comes from countCustomEvent:<p>; if a property lacks it, GA answers 400 and the
-  // error says to re-pick the metric — upgrade to sum ÷ averageCustomEvent if that ever happens.
   return p ? [{ name: `customEvent:${p}` }, { name: `countCustomEvent:${p}` }] : [];
 }
 
-function hostFilter(hostName) {
-  const host = String(hostName ?? '').trim();
-  return host ? { filter: { fieldName: 'hostName', stringFilter: { matchType: 'EXACT', value: host, caseSensitive: false } } } : undefined;
+/** Only rows whose `dimension` equals `value` (case ignored): one app's share of a shared property. */
+function dimFilter(dimension, value) {
+  return dimension && value ? { filter: { fieldName: dimension, stringFilter: { matchType: 'EXACT', value, caseSensitive: false } } } : undefined;
 }
 
 /**
- * Views (and page-load sum + count) per minute, or per hour for long windows. The dates are
- * padded a day each side because they are in the property's timezone, which may not be known
- * yet; rows are cut to the exact window afterwards.
+ * Views per minute, or per hour for long windows; hourly rows also carry page-load sum + count.
+ * The dates are padded a day each side because they are in the property's timezone, which may
+ * not be known yet; rows are cut to the exact window afterwards.
  */
-function seriesRequest({ startMs, endMs, hostName, pageLoadMetric }, nowMs = Date.now()) {
+function seriesRequest({ startMs, endMs, filterDimension, filterValue, pageLoadMetric }, nowMs = Date.now()) {
   const dim = endMs - startMs <= MINUTE_SPAN_MAX_MS ? 'dateHourMinute' : 'dateHour';
-  const filter = hostFilter(hostName);
+  const filter = dimFilter(filterDimension, filterValue);
   return {
     dateRanges: [{ startDate: utcDate(startMs - DAY_MS), endDate: endMs + DAY_MS >= nowMs ? 'today' : utcDate(endMs + DAY_MS) }],
     dimensions: [{ name: dim }],
-    metrics: [{ name: 'screenPageViews' }, ...loadMetrics(pageLoadMetric)],
+    metrics: [{ name: 'screenPageViews' }, ...(dim === 'dateHour' ? loadMetrics(pageLoadMetric) : [])],
     ...(filter ? { dimensionFilter: filter } : {}),
     orderBys: [{ dimension: { dimensionName: dim } }],
     limit: MAX_ROWS,
@@ -173,11 +171,21 @@ function seriesRequest({ startMs, endMs, hostName, pageLoadMetric }, nowMs = Dat
 }
 
 /**
+ * Hourly page-load sum + count for a minute-grain series; null when the series carries them.
+ * GA answers a bare 400 "invalid argument" to countCustomEvent / averageCustomEvent with
+ * dateHourMinute (only the sum is allowed), so per-minute page load cannot be averaged exactly.
+ */
+function loadRequest(seriesReq, pageLoadMetric) {
+  if (seriesReq.dimensions[0].name !== 'dateHourMinute' || !metricParam(pageLoadMetric)) return null;
+  return { ...seriesReq, dimensions: [{ name: 'dateHour' }], metrics: loadMetrics(pageLoadMetric), orderBys: [{ dimension: { dimensionName: 'dateHour' } }] };
+}
+
+/**
  * Busiest pages over the property-local dates the window touches. Page rows carry no time,
  * so these dates must be exact: the request needs the property's timezone first.
  */
-function pagesRequest({ startMs, endMs, hostName, pageLoadMetric }, timeZone) {
-  const filter = hostFilter(hostName);
+function pagesRequest({ startMs, endMs, filterDimension, filterValue, pageLoadMetric }, timeZone) {
+  const filter = dimFilter(filterDimension, filterValue);
   return {
     dateRanges: [{ startDate: localDate(startMs, timeZone), endDate: localDate(endMs - 1, timeZone) }],
     dimensions: [{ name: 'pagePath' }],
@@ -204,7 +212,7 @@ function mapGaError(status, body, ctx = {}) {
   }
   // A generic INVALID_ARGUMENT keeps its real cause in the details' field violations.
   const why = clip(details.flatMap(d => d?.fieldViolations ?? []).map(v => [v?.field, v?.description].filter(Boolean).join(': ')).filter(Boolean).join('; '), 300);
-  if (status === 400) return `GA rejected the request: ${msg || 'bad request'}${why ? ` (${why})` : ''}. If it names the page-load metric, pick it again with Test connection in Settings.`;
+  if (status === 400) return `GA rejected the request: ${msg || 'bad request'}${why ? ` (${why})` : ''}. If it names the page-load metric or the app's dimension, pick it again from Test connection in Settings (the account's lists metrics, the app's lists dimensions).`;
   if (status === 401) return 'Google rejected the access token. Check the service account key and this PC\'s clock.';
   if (status === 404) return `GA4 property ${ctx.propertyId || '(unknown)'} was not found. Use the numeric Property ID from GA Admin → Property details.`;
   if (status === 429) return `GA quota for property ${ctx.propertyId || '(unknown)'} is used up for now (it is shared with every dashboard on the property). Try again later.`;
@@ -228,9 +236,9 @@ function logQuota(report, propertyId) {
 
 const UNIT_MS = { TYPE_MILLISECONDS: 1, TYPE_SECONDS: 1000, TYPE_MINUTES: 60000, TYPE_HOURS: 3600000 };
 
-/** ms per unit of the page-load metric, from the response's metric header. */
-function unitScale(report) {
-  const type = report?.metricHeaders?.[1]?.type;
+/** ms per unit of the page-load metric, from the response's metric header at `index`. */
+function unitScale(report, index) {
+  const type = report?.metricHeaders?.[index]?.type;
   return UNIT_MS[type] ? { scale: UNIT_MS[type], guessed: false } : { scale: null, guessed: true };
 }
 
@@ -260,6 +268,25 @@ function parseSeries(report, { startMs, endMs }, timeZone, hasLoad, dim) {
     series.push({ atMs: at, ...(byAt.get(at) ?? { views: 0, loadSum: 0, loadCount: 0 }) });
   }
   return { series, dataGrainMinutes: grainMs / 60000 };
+}
+
+/**
+ * Hourly page-load rows (sum, count) added onto the minute series at each local hour's start;
+ * the hour the window starts in lands on its first minute. The edge hours can include a few
+ * minutes outside the window: GA has no finer exact count to cut them with. Mutates `series`.
+ */
+function addHourlyLoad(series, report, timeZone) {
+  if (!series.length) return;
+  const first = series[0].atMs;
+  const index = new Map(series.map((p, i) => [p.atMs, i]));
+  for (const row of report?.rows ?? []) {
+    const at = gaTimeToMs(row?.dimensionValues?.[0]?.value, timeZone);
+    if (!Number.isFinite(at) || at + 3600000 <= first) continue;
+    const p = series[index.get(Math.max(at, first))];
+    if (!p) continue;
+    p.loadSum += rowNum(row, 0);
+    p.loadCount += rowNum(row, 1);
+  }
 }
 
 function parsePages(report, hasLoad, scale) {
@@ -307,9 +334,9 @@ function median(values) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
-/** Peak against median, for page load (buckets with ≥ 10 samples only) and for views. Pure. */
-function summarize(buckets, grainMinutes) {
-  const loaded = buckets.filter(b => b.avgMs != null && b.samples >= MIN_SAMPLES);
+/** Peak against median, for page load (load buckets with ≥ 10 samples only) and for views. Pure. */
+function summarize(buckets, grainMinutes, loadBuckets = buckets, loadGrainMinutes = grainMinutes) {
+  const loaded = loadBuckets.filter(b => b.avgMs != null && b.samples >= MIN_SAMPLES);
   const medianMs = median(loaded.map(b => b.avgMs));
   const peakB = loaded.reduce((best, b) => (best && best.avgMs >= b.avgMs ? best : b), null);
   const viewsMedian = median(buckets.map(b => b.views));
@@ -317,6 +344,7 @@ function summarize(buckets, grainMinutes) {
   const viewsLow = buckets.reduce((best, b) => (best && best.views <= b.views ? best : b), null);
   return {
     grainMinutes,
+    loadGrainMinutes,
     medianMs: medianMs == null ? null : Math.round(medianMs),
     peak: peakB ? { atMs: peakB.atMs, avgMs: peakB.avgMs, samples: peakB.samples, ratio: medianMs ? Math.round((peakB.avgMs / medianMs) * 10) / 10 : null } : null,
     poorCount: loaded.filter(b => b.avgMs >= POOR_MS).length,
@@ -342,8 +370,12 @@ function totals(series) {
  */
 function withBuckets(base, bucketMinutes) {
   const grain = Number(bucketMinutes) >= base.dataGrainMinutes ? Number(bucketMinutes) : autoGrainMinutes(base.endMs - base.startMs, base.dataGrainMinutes);
-  const buckets = bucketize(base.series, grain, base.timeZone);
-  return { ...base, buckets, summary: summarize(buckets, grain), totals: totals(base.series) };
+  // Page load may be hourly under minute views (see loadRequest): its buckets are then coarser.
+  const loadGrain = Math.max(grain, base.loadGrainMinutes ?? base.dataGrainMinutes);
+  const all = bucketize(base.series, grain, base.timeZone);
+  const loadBuckets = loadGrain === grain ? all : bucketize(base.series, loadGrain, base.timeZone);
+  const buckets = loadGrain === grain ? all : all.map(b => ({ ...b, samples: 0, avgMs: null }));
+  return { ...base, buckets, loadBuckets, summary: summarize(buckets, grain, loadBuckets, loadGrain), totals: totals(base.series) };
 }
 
 // ── Fetch ────────────────────────────────────────────────────────────────────
@@ -354,7 +386,17 @@ function validReq(req) {
   if (!/^\d{1,20}$/.test(propertyId)) throw new Error('GA4 Property ID must be the numeric ID from GA Admin → Property details.');
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) throw new Error('Invalid time window.');
   if (endMs - startMs > MAX_SPAN_MS) throw new Error('Window too long for Google Analytics (max 400 days).');
-  return { propertyId, startMs, endMs, hostName: clip(String(req?.hostName ?? '').trim(), 253), pageLoadMetric: clip(metricParam(req?.pageLoadMetric), 100) };
+  return { propertyId, startMs, endMs, ...validFilter(req), pageLoadMetric: clip(metricParam(req?.pageLoadMetric), 100) };
+}
+
+/** The app's dimension filter; both parts or neither. The name is a GA API name (hostName, customEvent:SITE_SECTION). */
+function validFilter(req) {
+  const filterDimension = String(req?.filterDimension ?? '').trim();
+  const filterValue = clip(String(req?.filterValue ?? '').trim(), 253);
+  if (!filterDimension || !filterValue) return { filterDimension: '', filterValue: '' };
+  // GA appends [event_name] when a parameter is registered per event, e.g. customEvent:Author[page_view].
+  if (!/^[A-Za-z][\w:]{0,99}(\[\w{1,40}\])?$/.test(filterDimension)) throw new Error('Dimension name must be a GA API name such as hostName, customEvent:SITE_SECTION or customEvent:Author[page_view].');
+  return { filterDimension, filterValue };
 }
 
 function createClient({ fetchFn = (...a) => fetch(...a), now = Date.now } = {}) {
@@ -372,44 +414,64 @@ function createClient({ fetchFn = (...a) => fetch(...a), now = Date.now } = {}) 
     }, ctx);
   }
 
-  /** One-day report + metadata: proves access, learns the timezone, lists the custom metrics. */
-  async function test({ serviceAccountJson, propertyId }) {
+  /**
+   * One-day report + metadata: proves access, learns the timezone, lists the custom metrics and
+   * dimensions. With a filter, yesterday's views are the app's share, which proves the filter matches.
+   */
+  async function test({ serviceAccountJson, propertyId, ...rest }) {
     const sa = parseServiceAccount(serviceAccountJson);
     const id = String(propertyId ?? '').trim();
     if (!/^\d{1,20}$/.test(id)) throw new Error('GA4 Property ID must be the numeric ID from GA Admin → Property details.');
-    const report = await post(sa, id, 'runReport', {
-      dateRanges: [{ startDate: 'yesterday', endDate: 'yesterday' }],
-      metrics: [{ name: 'screenPageViews' }],
-      returnPropertyQuota: true,
-    });
-    logQuota(report, id);
-    const timeZone = report?.metadata?.timeZone || '';
-    if (timeZone) timeZones.set(id, timeZone);
+    const { filterDimension, filterValue } = validFilter(rest);
+    const filter = dimFilter(filterDimension, filterValue);
     const token = await getToken(sa);
     const meta = await gaFetch(fetchFn, `${DATA_API}/properties/${id}/metadata`, { headers: { Authorization: `Bearer ${token}` } },
       { clientEmail: sa.clientEmail, propertyId: id, projectId: sa.projectId });
     const customMetrics = (meta?.metrics ?? [])
       .filter(m => typeof m?.apiName === 'string' && m.apiName.startsWith('customEvent:'))
       .map(m => ({ apiName: m.apiName, displayName: clip(m.uiName || m.apiName, 120), type: String(m.type ?? '') }));
+    const customDimensions = (meta?.dimensions ?? [])
+      .filter(d => typeof d?.apiName === 'string' && /^custom(Event|User):/.test(d.apiName))
+      .map(d => ({ apiName: d.apiName, displayName: clip(d.uiName || d.apiName, 120) }));
+    // Checked against metadata first: GA's own error only guesses one name, this shows what the property has.
+    if (filter && !(meta?.dimensions ?? []).some(d => d?.apiName === filterDimension)) {
+      const base = n => n.replace(/^custom\w+:/, '').replace(/\[\w+\]$/, '').toLowerCase();
+      const close = customDimensions.filter(d => base(d.apiName) === base(filterDimension)).map(d => d.apiName);
+      const names = customDimensions.map(d => d.apiName).join(', ') || 'none';
+      const hint = close.length
+        ? ` Did you mean ${close.join(' or ')}?`
+        : ' A custom dimension appears once it is registered on this property (GA Admin → Custom definitions); new ones can take up to a day to reach the API.';
+      throw new Error(clip(`Property ${id} has no dimension ${filterDimension}.${hint} Its custom dimensions: ${names}`, 900));
+    }
+    const report = await post(sa, id, 'runReport', {
+      dateRanges: [{ startDate: 'yesterday', endDate: 'yesterday' }],
+      metrics: [{ name: 'screenPageViews' }],
+      ...(filter ? { dimensionFilter: filter } : {}),
+      returnPropertyQuota: true,
+    });
+    logQuota(report, id);
+    const timeZone = report?.metadata?.timeZone || '';
+    if (timeZone) timeZones.set(id, timeZone);
     const q = report?.propertyQuota;
     const quota = q ? { dayRemaining: finite(q.tokensPerDay?.remaining), hourRemaining: finite(q.tokensPerHour?.remaining) } : null;
-    return { clientEmail: sa.clientEmail, timeZone, viewsYesterday: rowNum(report?.rows?.[0], 0), customMetrics, quota };
+    return { clientEmail: sa.clientEmail, timeZone, viewsYesterday: rowNum(report?.rows?.[0], 0), filtered: !!filter, customMetrics, customDimensions, quota };
   }
 
   async function report(req) {
     const sa = parseServiceAccount(req?.serviceAccountJson);
     const r = validReq(req);
-    const key = [r.propertyId, r.hostName.toLowerCase(), r.pageLoadMetric, r.startMs, r.endMs].join('|');
+    const key = [r.propertyId, r.filterDimension, r.filterValue.toLowerCase(), r.pageLoadMetric, r.startMs, r.endMs].join('|');
     const hit = cache.get(key);
     if (hit && now() - hit.at < REPORT_CACHE_MS) return withBuckets(hit.base, req?.bucketMinutes);
 
     const hasLoad = !!r.pageLoadMetric;
     const seriesReq = seriesRequest(r, now());
-    let seriesRep, pagesRep;
+    const loadReq = loadRequest(seriesReq, r.pageLoadMetric);
+    let seriesRep, pagesRep, loadRep;
     const knownTz = timeZones.get(r.propertyId);
     if (knownTz) {
-      const res = await post(sa, r.propertyId, 'batchRunReports', { requests: [seriesReq, pagesRequest(r, knownTz)] });
-      [seriesRep, pagesRep] = res?.reports ?? [];
+      const res = await post(sa, r.propertyId, 'batchRunReports', { requests: [seriesReq, pagesRequest(r, knownTz), ...(loadReq ? [loadReq] : [])] });
+      [seriesRep, pagesRep, loadRep] = res?.reports ?? [];
     } else {
       // Page rows need exact local dates, so learn the zone from the series first.
       seriesRep = await post(sa, r.propertyId, 'runReport', seriesReq);
@@ -417,12 +479,19 @@ function createClient({ fetchFn = (...a) => fetch(...a), now = Date.now } = {}) 
     const timeZone = seriesRep?.metadata?.timeZone || knownTz;
     if (!timeZone) throw new Error('Google Analytics did not return the property timezone.');
     timeZones.set(r.propertyId, timeZone);
-    if (!pagesRep) pagesRep = await post(sa, r.propertyId, 'runReport', pagesRequest(r, timeZone));
+    if (!pagesRep) {
+      [pagesRep, loadRep] = await Promise.all([
+        post(sa, r.propertyId, 'runReport', pagesRequest(r, timeZone)),
+        loadReq ? post(sa, r.propertyId, 'runReport', loadReq) : null,
+      ]);
+    }
     logQuota(seriesRep, r.propertyId);
     logQuota(pagesRep, r.propertyId);
+    if (loadRep) logQuota(loadRep, r.propertyId);
 
-    const unit = hasLoad ? unitScale(seriesRep) : { scale: 1, guessed: false };
-    const { series: rawSeries, dataGrainMinutes } = parseSeries(seriesRep, r, timeZone, hasLoad, seriesReq.dimensions[0].name);
+    const unit = !hasLoad ? { scale: 1, guessed: false } : loadReq ? unitScale(loadRep, 0) : unitScale(seriesRep, 1);
+    const { series: rawSeries, dataGrainMinutes } = parseSeries(seriesRep, r, timeZone, hasLoad && !loadReq, seriesReq.dimensions[0].name);
+    if (loadReq) addHourlyLoad(rawSeries, loadRep, timeZone);
     // A custom metric registered as "Standard" has no unit: page loads under 100 are seconds.
     let scale = unit.scale;
     if (scale == null) {
@@ -434,12 +503,14 @@ function createClient({ fetchFn = (...a) => fetch(...a), now = Date.now } = {}) 
     const nowMs = now();
     const base = {
       propertyId: r.propertyId,
-      hostName: r.hostName || undefined,
+      filterDimension: r.filterDimension || undefined,
+      filterValue: r.filterValue || undefined,
       metric: r.pageLoadMetric ? `customEvent:${r.pageLoadMetric}` : undefined,
       timeZone,
       startMs: r.startMs,
       endMs: r.endMs,
       dataGrainMinutes,
+      loadGrainMinutes: loadReq ? 60 : dataGrainMinutes,
       hasLoad,
       unitNote: hasLoad && unit.guessed ? `The metric has no unit in GA; read as ${scale === 1000 ? 'seconds' : 'milliseconds'} from its size.` : undefined,
       series,
@@ -472,6 +543,7 @@ function cleanGaReport(r) {
   if (startMs == null || endMs == null || endMs <= startMs || !timeZone) return undefined;
   try { tzOffsetMs(startMs, timeZone); } catch { return undefined; }
   const dataGrainMinutes = r.dataGrainMinutes === 60 ? 60 : 1;
+  const loadGrainMinutes = r.loadGrainMinutes === 60 ? 60 : dataGrainMinutes;
   const series = r.series.slice(0, MAX_SERIES).map(p => ({
     atMs: finite(p?.atMs), views: Math.max(0, finite(p?.views) ?? 0), loadSum: Math.max(0, finite(p?.loadSum) ?? 0), loadCount: Math.max(0, finite(p?.loadCount) ?? 0),
   })).filter(p => p.atMs != null);
@@ -481,9 +553,10 @@ function cleanGaReport(r) {
   const dateRe = /^\d{4}-\d{2}-\d{2}$/;
   const base = {
     propertyId: clip(r.propertyId, 20),
-    hostName: r.hostName ? clip(r.hostName, 253) : undefined,
+    filterDimension: r.filterDimension ? clip(r.filterDimension, 100) : undefined,
+    filterValue: r.filterValue ? clip(r.filterValue, 253) : undefined,
     metric: r.metric ? clip(r.metric, 120) : undefined,
-    timeZone, startMs, endMs, dataGrainMinutes,
+    timeZone, startMs, endMs, dataGrainMinutes, loadGrainMinutes,
     hasLoad: !!r.hasLoad,
     unitNote: r.unitNote ? clip(r.unitNote, 200) : undefined,
     series, pages,
@@ -504,10 +577,11 @@ const fmtN = (v) => (v == null ? '—' : Math.round(v).toLocaleString('en-US'));
  * like its neighbours. `report` is a cleanGaReport / withBuckets result.
  */
 function gaMarkdown(report, { sgt, mdTable }) {
-  const { summary: s, buckets } = report;
-  const grain = s.grainMinutes >= 60 ? `${s.grainMinutes / 60}-hour` : `${s.grainMinutes}-minute`;
+  const { summary: s, buckets, loadBuckets } = report;
+  const label = (m) => (m >= 60 ? `${m / 60}-hour` : `${m}-minute`);
+  const split = report.hasLoad && s.loadGrainMinutes > s.grainMinutes;
   let md = '## Google Analytics (real users)\n\n';
-  md += `_GA4 property ${report.propertyId}${report.hostName ? ` · host ${report.hostName}` : ''} · ${grain} buckets · times SGT (property timezone ${report.timeZone})`;
+  md += `_GA4 property ${report.propertyId}${report.filterDimension ? ` · only ${report.filterDimension} = ${report.filterValue}` : ''} ·${label(s.grainMinutes)} buckets${split ? ` (page load in ${label(s.loadGrainMinutes)} buckets: GA gives no per-minute sample count)` : ''} · times SGT (property timezone ${report.timeZone})`;
   md += report.hasLoad ? ` · page load = Σ \`${report.metric}\` ÷ its event count, in ms._\n\n` : ' · no page-load metric set for this app, so views only._\n\n';
   if (report.lagFromMs != null) md += `> GA data after ${sgt(report.lagFromMs)} may still be incomplete (GA processes intraday data 2–6 h behind). A drop after that time is not evidence of lost traffic.\n\n`;
   if (report.thresholded) md += '> GA applied thresholding: some low-count rows may be withheld.\n\n';
@@ -527,11 +601,16 @@ function gaMarkdown(report, { sgt, mdTable }) {
   if (v.low) md += `; lowest ${fmtN(v.low.views)} at ${sgt(v.low.atMs)}`;
   md += '.\n\n';
 
-  const headers = report.hasLoad ? ['Time (SGT)', 'Page views', 'Avg page load', 'Samples'] : ['Time (SGT)', 'Page views'];
-  md += mdTable(headers, buckets.map(b => (report.hasLoad
-    ? [sgt(b.atMs), fmtN(b.views), b.samples >= MIN_SAMPLES ? fmtMs(b.avgMs) : (b.avgMs == null ? '—' : `${fmtMs(b.avgMs)} (few samples)`), fmtN(b.samples)]
-    : [sgt(b.atMs), fmtN(b.views)])));
+  const loadCells = (b) => [b.samples >= MIN_SAMPLES ? fmtMs(b.avgMs) : (b.avgMs == null ? '—' : `${fmtMs(b.avgMs)} (few samples)`), fmtN(b.samples)];
+  const together = report.hasLoad && !split;
+  md += mdTable(together ? ['Time (SGT)', 'Page views', 'Avg page load', 'Samples'] : ['Time (SGT)', 'Page views'],
+    buckets.map(b => (together ? [sgt(b.atMs), fmtN(b.views), ...loadCells(b)] : [sgt(b.atMs), fmtN(b.views)])));
   md += '\n';
+  if (split) {
+    md += `### Page load (${label(s.loadGrainMinutes)} buckets)\n\n`;
+    md += mdTable(['Time (SGT)', 'Avg page load', 'Samples'], loadBuckets.map(b => [sgt(b.atMs), ...loadCells(b)]));
+    md += '\n';
+  }
 
   if (report.pages.length) {
     const span = report.pagesDates.start === report.pagesDates.end ? report.pagesDates.start : `${report.pagesDates.start} to ${report.pagesDates.end}`;
@@ -571,6 +650,6 @@ const handler = () => {
 module.exports = handler;
 Object.assign(handler, {
   parseServiceAccount, signJwt, createTokenSource, tzOffsetMs, gaTimeToMs, localDate, metricParam,
-  seriesRequest, pagesRequest, mapGaError, parseSeries, autoGrainMinutes, bucketize, summarize,
+  seriesRequest, loadRequest, addHourlyLoad, pagesRequest, mapGaError, parseSeries, autoGrainMinutes, bucketize, summarize,
   withBuckets, createClient, cleanGaReport, gaMarkdown, MIN_SAMPLES, POOR_MS,
 });
